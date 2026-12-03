@@ -32,6 +32,287 @@ function formatResetAt(resetAt: string | null): string {
   });
 }
 
+function StyledSlider({
+  value,
+  min = 0,
+  max = 95,
+  onChange,
+  onCommit,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  onChange: (v: number) => void;
+  onCommit: (v: number) => void;
+}) {
+  const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+  return (
+    <div
+      style={{
+        position: "relative",
+        width: 200,
+        height: 20,
+        display: "flex",
+        alignItems: "center",
+        userSelect: "none",
+      }}
+    >
+      <div
+        style={{
+          position: "relative",
+          width: "100%",
+          height: 6,
+          borderRadius: 999,
+          background: "var(--muted, #e4e4e7)",
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            width: `${pct}%`,
+            height: "100%",
+            borderRadius: 999,
+            background: "var(--primary, #18181b)",
+          }}
+        />
+      </div>
+      <div
+        style={{
+          position: "absolute",
+          left: `calc(${pct}% - 8px)`,
+          width: 16,
+          height: 16,
+          borderRadius: "50%",
+          background: "var(--background, #ffffff)",
+          border: "2px solid var(--primary, #18181b)",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.18)",
+          pointerEvents: "none",
+        }}
+      />
+      <input
+        type="range"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        onPointerUp={() => onCommit(value)}
+        onKeyUp={() => onCommit(value)}
+        style={{
+          position: "absolute",
+          inset: 0,
+          width: "100%",
+          height: "100%",
+          opacity: 0,
+          margin: 0,
+          cursor: "pointer",
+        }}
+      />
+    </div>
+  );
+}
+
+interface GroupedQuota {
+  name: string;
+  fiveHour?: { remainingPercent: number; resetAt: string | null };
+  weekly?: { remainingPercent: number; resetAt: string | null };
+}
+
+function groupAccountQuotas(quotas: PoolAccount["quotas"]): GroupedQuota[] {
+  const map = new Map<string, GroupedQuota>();
+  for (const q of quotas) {
+    const baseName = q.models?.[0] || q.group.replace(/\s*\((5h|Weekly)\)\s*$/i, "");
+    const existing = map.get(baseName) || { name: baseName };
+    if (/\(5h\)|five\s*hour/i.test(q.group)) {
+      existing.fiveHour = { remainingPercent: q.remainingPercent, resetAt: q.resetAt };
+    } else if (/\(weekly\)|weekly/i.test(q.group)) {
+      existing.weekly = { remainingPercent: q.remainingPercent, resetAt: q.resetAt };
+    } else if (!existing.fiveHour) {
+      existing.fiveHour = { remainingPercent: q.remainingPercent, resetAt: q.resetAt };
+    }
+    map.set(baseName, existing);
+  }
+  return Array.from(map.values());
+}
+
+function DualQuotaRing({
+  group,
+  threshold,
+}: {
+  group: GroupedQuota;
+  threshold: number;
+}) {
+  const size = 136;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  const rOuter = 56;
+  const cOuter = 2 * Math.PI * rOuter;
+  const pct5h = group.fiveHour?.remainingPercent ?? 100;
+  const dashOuter = cOuter * (1 - pct5h / 100);
+  const color5h = pct5h <= threshold ? "#ef4444" : pct5h <= threshold + 15 ? "#f59e0b" : "#22c55e";
+
+  const rInner = 42;
+  const cInner = 2 * Math.PI * rInner;
+  const pctWeekly = group.weekly?.remainingPercent ?? 100;
+  const dashInner = cInner * (1 - pctWeekly / 100);
+  const colorWeekly = pctWeekly <= threshold ? "#ef4444" : "#3b82f6";
+
+  // Threshold tick angle on outer ring (starts at -90deg / top)
+  const tickAngleRad = ((threshold / 100) * 360 - 90) * (Math.PI / 180);
+  const x1 = cx + (rOuter - 6) * Math.cos(tickAngleRad);
+  const y1 = cy + (rOuter - 6) * Math.sin(tickAngleRad);
+  const x2 = cx + (rOuter + 6) * Math.cos(tickAngleRad);
+  const y2 = cy + (rOuter + 6) * Math.sin(tickAngleRad);
+
+  const reset5h = formatResetAt(group.fiveHour?.resetAt ?? null);
+  const resetWeekly = formatResetAt(group.weekly?.resetAt ?? null);
+
+  return (
+    <div
+      style={{
+        border: "1px solid var(--border, #e4e4e7)",
+        borderRadius: 8,
+        padding: 16,
+        background: "var(--background, #ffffff)",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 12,
+      }}
+    >
+      <div style={{ fontWeight: 600, fontSize: 13 }}>{group.name}</div>
+
+      <div style={{ position: "relative", width: size, height: size }}>
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+          {/* Outer track (5h) */}
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rOuter}
+            fill="none"
+            stroke="var(--muted, #e4e4e7)"
+            strokeWidth={9}
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rOuter}
+            fill="none"
+            stroke={color5h}
+            strokeWidth={9}
+            strokeLinecap="round"
+            strokeDasharray={cOuter}
+            strokeDashoffset={dashOuter}
+            transform={`rotate(-90 ${cx} ${cy})`}
+            style={{ transition: "stroke-dashoffset 250ms ease" }}
+          />
+          {/* Inner track (Weekly) */}
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rInner}
+            fill="none"
+            stroke="var(--muted, #e4e4e7)"
+            strokeWidth={8}
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rInner}
+            fill="none"
+            stroke={colorWeekly}
+            strokeWidth={8}
+            strokeLinecap="round"
+            strokeDasharray={cInner}
+            strokeDashoffset={dashInner}
+            transform={`rotate(-90 ${cx} ${cy})`}
+            style={{ transition: "stroke-dashoffset 250ms ease" }}
+          />
+          {/* Threshold marker tick */}
+          <line
+            x1={x1}
+            y1={y1}
+            x2={x2}
+            y2={y2}
+            stroke="var(--foreground, #09090b)"
+            strokeWidth={2}
+            strokeLinecap="round"
+          />
+        </svg>
+
+        {/* Center text: Weekly + 5h */}
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            lineHeight: 1.15,
+          }}
+        >
+          <span style={{ fontSize: 18, fontWeight: 700, color: color5h }}>{pct5h}%</span>
+          <span style={{ fontSize: 10, color: "var(--muted-foreground, #71717a)" }}>
+            5h · {pctWeekly}% hebdo
+          </span>
+        </div>
+      </div>
+
+      {/* Resets & Seuil en dessous */}
+      <div
+        style={{
+          width: "100%",
+          display: "grid",
+          gap: 6,
+          fontSize: 12,
+          borderTop: "1px solid var(--border, #e4e4e7)",
+          paddingTop: 10,
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span
+              style={{ width: 8, height: 8, borderRadius: "50%", background: color5h }}
+            />
+            <span>Fenêtre 5h</span>
+          </span>
+          <span style={{ color: "var(--muted-foreground, #71717a)" }}>
+            <strong style={{ color: "var(--foreground, #09090b)" }}>{pct5h}%</strong>
+            {reset5h ? ` · ${reset5h}` : ""}
+          </span>
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span
+              style={{ width: 8, height: 8, borderRadius: "50%", background: colorWeekly }}
+            />
+            <span>Hebdo</span>
+          </span>
+          <span style={{ color: "var(--muted-foreground, #71717a)" }}>
+            <strong style={{ color: "var(--foreground, #09090b)" }}>{pctWeekly}%</strong>
+            {resetWeekly ? ` · ${resetWeekly}` : ""}
+          </span>
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            color: "var(--muted-foreground, #71717a)",
+            marginTop: 2,
+          }}
+        >
+          <span>Seuil de bascule</span>
+          <strong style={{ color: "var(--foreground, #09090b)" }}>{threshold}%</strong>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const btnStyle: React.CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
@@ -595,7 +876,7 @@ export function AntigravityQuotasPage() {
                   </div>
                 </div>
 
-                {/* Contrôle fluide du seuil minimum (sans refresh pendant le drag) */}
+                {/* Contrôle fluide du seuil minimum (slider stylisé Paperclip) */}
                 <div
                   style={{
                     display: "flex",
@@ -603,25 +884,23 @@ export function AntigravityQuotasPage() {
                     gap: 12,
                     marginBottom: 16,
                     fontSize: 13,
+                    flexWrap: "wrap",
                   }}
                 >
                   <span style={{ color: "var(--muted-foreground, #71717a)", whiteSpace: "nowrap" }}>
                     Seuil min. de bascule :
                   </span>
-                  <input
-                    type="range"
+                  <StyledSlider
+                    value={currentThresh}
                     min={0}
                     max={95}
-                    value={currentThresh}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       setDraftThresholds((prev) => ({
                         ...prev,
-                        [acc.id]: Number(e.target.value),
+                        [acc.id]: v,
                       }))
                     }
-                    onPointerUp={() => void commitThreshold(acc, currentThresh)}
-                    onKeyUp={() => void commitThreshold(acc, currentThresh)}
-                    style={{ width: 180, cursor: "pointer" }}
+                    onCommit={(v) => void commitThreshold(acc, v)}
                   />
                   <input
                     type="number"
@@ -642,80 +921,27 @@ export function AntigravityQuotasPage() {
                   </span>
                 </div>
 
-                {/* Barres de progression dynamiques */}
-                <div style={{ display: "grid", gap: 12 }}>
-                  {acc.quotas.length === 0 ? (
-                    <div style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
-                      Aucun quota chargé — cliquez sur <strong>Refresh Quotas</strong>.
-                    </div>
-                  ) : (
-                    acc.quotas.map((q) => {
-                      const pct = q.remainingPercent;
-                      const baseGroup = q.models?.[0] || q.group;
-                      const thresh =
-                        acc.minQuotaByGroup?.[q.group] ??
-                        acc.minQuotaByGroup?.[baseGroup] ??
-                        currentThresh;
-                      const resetLabel = formatResetAt(q.resetAt);
-                      const isLow = pct <= thresh;
-
+                {/* Jauges circulaires concentriques (5h autour, Weekly au centre) */}
+                {acc.quotas.length === 0 ? (
+                  <div style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
+                    Aucun quota chargé — cliquez sur <strong>Refresh Quotas</strong>.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+                      gap: 12,
+                    }}
+                  >
+                    {groupAccountQuotas(acc.quotas).map((grp) => {
+                      const thresh = acc.minQuotaByGroup?.[grp.name] ?? currentThresh;
                       return (
-                        <div key={q.group} style={{ display: "grid", gap: 6 }}>
-                          <div
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              fontSize: 12,
-                            }}
-                          >
-                            <span style={{ fontWeight: 500 }}>
-                              {q.group}{" "}
-                              <span style={{ color: "var(--muted-foreground, #71717a)", fontWeight: 400 }}>
-                                (seuil {thresh}%)
-                              </span>
-                            </span>
-                            <span style={{ color: "var(--muted-foreground, #71717a)" }}>
-                              <strong style={{ color: "var(--foreground, #09090b)" }}>
-                                {pct}% restant
-                              </strong>
-                              {resetLabel ? ` · reset ${resetLabel}` : ""}
-                            </span>
-                          </div>
-                          <div
-                            style={{
-                              position: "relative",
-                              height: 8,
-                              borderRadius: 999,
-                              background: "var(--muted, #e4e4e7)",
-                              overflow: "hidden",
-                            }}
-                          >
-                            <div
-                              style={{
-                                width: `${pct}%`,
-                                height: "100%",
-                                borderRadius: 999,
-                                transition: "width 150ms ease",
-                                background: isLow ? "#ef4444" : "#22c55e",
-                              }}
-                            />
-                            <div
-                              title={`Seuil ${thresh}%`}
-                              style={{
-                                position: "absolute",
-                                left: `${thresh}%`,
-                                top: 0,
-                                bottom: 0,
-                                width: 2,
-                                background: "var(--foreground, #09090b)",
-                              }}
-                            />
-                          </div>
-                        </div>
+                        <DualQuotaRing key={grp.name} group={grp} threshold={thresh} />
                       );
-                    })
-                  )}
-                </div>
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}
