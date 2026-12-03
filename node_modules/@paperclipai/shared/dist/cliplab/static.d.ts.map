@@ -1,0 +1,1 @@
+{"version":3,"file":"static.d.ts","sourceRoot":"","sources":["../../src/cliplab/static.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,eAAe,EAAE,eAAe,EAAE,eAAe,EAAE,cAAc,EAAE,MAAM,wBAAwB,CAAC;AAKhH,iFAAiF;AACjF,wBAAgB,cAAc,CAAC,UAAU,EAAE,eAAe,EAAE,IAAI,EAAE,eAAe,EAAE,KAAK,EAAE,CAAC,GAAG,CAAC,EAAE,KAAK,GAAE,cAAuB,EAAE,KAAK,UAAQ,EAAE,IAAI,GAAE,eAAyB,GAAG,MAAM,CAUvL"}
