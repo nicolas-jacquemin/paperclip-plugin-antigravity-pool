@@ -139,9 +139,13 @@ function parseAgyQuotaOutput(output: string): PoolQuotaEntry[] {
         : null;
     const shortWindow = /five\s*hour/i.test(windowLabel)
       ? "5h"
-      : /weekly/i.test(windowLabel)
-        ? "Weekly"
-        : windowLabel;
+      : /daily/i.test(windowLabel)
+        ? "Daily"
+        : /weekly/i.test(windowLabel)
+          ? "Weekly"
+          : /monthly/i.test(windowLabel)
+            ? "Monthly"
+            : windowLabel.replace(/\s*Limit\s*Remaining\s*/i, "").trim() || windowLabel;
     entries.push({
       group: `${rawGroup} (${shortWindow})`,
       models: [rawGroup],

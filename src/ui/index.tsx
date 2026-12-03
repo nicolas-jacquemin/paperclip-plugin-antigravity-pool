@@ -112,25 +112,44 @@ function StyledSlider({
   );
 }
 
+interface QuotaWindowItem {
+  label: string;
+  remainingPercent: number;
+  resetAt: string | null;
+}
+
 interface GroupedQuota {
   name: string;
-  fiveHour?: { remainingPercent: number; resetAt: string | null };
-  weekly?: { remainingPercent: number; resetAt: string | null };
+  windows: QuotaWindowItem[];
+}
+
+function windowSortRank(label: string): number {
+  const l = label.toLowerCase();
+  if (l.includes("5h") || l.includes("hour")) return 1;
+  if (l.includes("day") || l.includes("daily")) return 2;
+  if (l.includes("week")) return 3;
+  if (l.includes("month")) return 4;
+  return 5;
 }
 
 function groupAccountQuotas(quotas: PoolAccount["quotas"]): GroupedQuota[] {
   const map = new Map<string, GroupedQuota>();
   for (const q of quotas) {
-    const baseName = q.models?.[0] || q.group.replace(/\s*\((5h|Weekly)\)\s*$/i, "");
-    const existing = map.get(baseName) || { name: baseName };
-    if (/\(5h\)|five\s*hour/i.test(q.group)) {
-      existing.fiveHour = { remainingPercent: q.remainingPercent, resetAt: q.resetAt };
-    } else if (/\(weekly\)|weekly/i.test(q.group)) {
-      existing.weekly = { remainingPercent: q.remainingPercent, resetAt: q.resetAt };
-    } else if (!existing.fiveHour) {
-      existing.fiveHour = { remainingPercent: q.remainingPercent, resetAt: q.resetAt };
-    }
+    const baseName = q.models?.[0] || q.group.replace(/\s*\([^)]+\)\s*$/, "");
+    const parenMatch = q.group.match(/\(([^)]+)\)\s*$/);
+    const windowLabel = parenMatch
+      ? parenMatch[1].replace(/\s*Limit\s*Remaining\s*/i, "").trim()
+      : "Quota";
+    const existing = map.get(baseName) || { name: baseName, windows: [] };
+    existing.windows.push({
+      label: windowLabel,
+      remainingPercent: q.remainingPercent,
+      resetAt: q.resetAt,
+    });
     map.set(baseName, existing);
+  }
+  for (const grp of map.values()) {
+    grp.windows.sort((a, b) => windowSortRank(a.label) - windowSortRank(b.label));
   }
   return Array.from(map.values());
 }
@@ -146,17 +165,22 @@ function DualQuotaRing({
   const cx = size / 2;
   const cy = size / 2;
 
+  const primary = group.windows[0];
+  const secondary = group.windows[1];
+  const extras = group.windows.slice(2);
+
   const rOuter = 64;
   const cOuter = 2 * Math.PI * rOuter;
-  const pct5h = group.fiveHour?.remainingPercent ?? 100;
-  const dashOuter = cOuter * (1 - pct5h / 100);
-  const color5h = pct5h <= threshold ? "#ef4444" : pct5h <= threshold + 15 ? "#f59e0b" : "#22c55e";
+  const pctPrimary = primary?.remainingPercent ?? 100;
+  const dashOuter = cOuter * (1 - pctPrimary / 100);
+  const colorPrimary =
+    pctPrimary <= threshold ? "#ef4444" : pctPrimary <= threshold + 15 ? "#f59e0b" : "#22c55e";
 
   const rInner = 50;
   const cInner = 2 * Math.PI * rInner;
-  const pctWeekly = group.weekly?.remainingPercent ?? 100;
-  const dashInner = cInner * (1 - pctWeekly / 100);
-  const colorWeekly = pctWeekly <= threshold ? "#ef4444" : "#3b82f6";
+  const pctSecondary = secondary?.remainingPercent ?? 100;
+  const dashInner = cInner * (1 - pctSecondary / 100);
+  const colorSecondary = pctSecondary <= threshold ? "#ef4444" : "#3b82f6";
 
   // Threshold tick angle on outer ring (starts at -90deg / top)
   const tickAngleRad = ((threshold / 100) * 360 - 90) * (Math.PI / 180);
@@ -164,9 +188,6 @@ function DualQuotaRing({
   const y1 = cy + (rOuter - 6) * Math.sin(tickAngleRad);
   const x2 = cx + (rOuter + 6) * Math.cos(tickAngleRad);
   const y2 = cy + (rOuter + 6) * Math.sin(tickAngleRad);
-
-  const reset5h = formatResetAt(group.fiveHour?.resetAt ?? null);
-  const resetWeekly = formatResetAt(group.weekly?.resetAt ?? null);
 
   return (
     <div
@@ -185,7 +206,7 @@ function DualQuotaRing({
 
       <div style={{ position: "relative", width: size, height: size }}>
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-          {/* Outer track (5h) */}
+          {/* Outer ring (primary / shortest window) */}
           <circle
             cx={cx}
             cy={cy}
@@ -199,7 +220,7 @@ function DualQuotaRing({
             cy={cy}
             r={rOuter}
             fill="none"
-            stroke={color5h}
+            stroke={colorPrimary}
             strokeWidth={9}
             strokeLinecap="round"
             strokeDasharray={cOuter}
@@ -207,28 +228,32 @@ function DualQuotaRing({
             transform={`rotate(-90 ${cx} ${cy})`}
             style={{ transition: "stroke-dashoffset 250ms ease" }}
           />
-          {/* Inner track (Weekly) */}
-          <circle
-            cx={cx}
-            cy={cy}
-            r={rInner}
-            fill="none"
-            stroke="var(--muted, #e4e4e7)"
-            strokeWidth={8}
-          />
-          <circle
-            cx={cx}
-            cy={cy}
-            r={rInner}
-            fill="none"
-            stroke={colorWeekly}
-            strokeWidth={8}
-            strokeLinecap="round"
-            strokeDasharray={cInner}
-            strokeDashoffset={dashInner}
-            transform={`rotate(-90 ${cx} ${cy})`}
-            style={{ transition: "stroke-dashoffset 250ms ease" }}
-          />
+          {/* Inner ring (only rendered when a 2nd window exists) */}
+          {secondary && (
+            <>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={rInner}
+                fill="none"
+                stroke="var(--muted, #e4e4e7)"
+                strokeWidth={8}
+              />
+              <circle
+                cx={cx}
+                cy={cy}
+                r={rInner}
+                fill="none"
+                stroke={colorSecondary}
+                strokeWidth={8}
+                strokeLinecap="round"
+                strokeDasharray={cInner}
+                strokeDashoffset={dashInner}
+                transform={`rotate(-90 ${cx} ${cy})`}
+                style={{ transition: "stroke-dashoffset 250ms ease" }}
+              />
+            </>
+          )}
           {/* Threshold marker tick */}
           <line
             x1={x1}
@@ -241,7 +266,7 @@ function DualQuotaRing({
           />
         </svg>
 
-        {/* Center text: 5h + Weekly stacked cleanly inside inner ring */}
+        {/* Center text */}
         <div
           style={{
             position: "absolute",
@@ -255,14 +280,22 @@ function DualQuotaRing({
             pointerEvents: "none",
           }}
         >
-          <span style={{ fontSize: 20, fontWeight: 700, color: color5h }}>{pct5h}%</span>
-          <span style={{ fontSize: 10, fontWeight: 500, color: colorWeekly }}>
-            {pctWeekly}% weekly
+          <span style={{ fontSize: 20, fontWeight: 700, color: colorPrimary }}>
+            {pctPrimary}%
           </span>
+          {secondary ? (
+            <span style={{ fontSize: 10, fontWeight: 500, color: colorSecondary }}>
+              {pctSecondary}% {secondary.label.toLowerCase()}
+            </span>
+          ) : (
+            <span style={{ fontSize: 10, fontWeight: 500, color: "var(--muted-foreground, #71717a)" }}>
+              {primary?.label || "Quota"}
+            </span>
+          )}
         </div>
       </div>
 
-      {/* Resets & Threshold below */}
+      {/* Dynamic windows legend & threshold below */}
       <div
         style={{
           width: "100%",
@@ -273,31 +306,38 @@ function DualQuotaRing({
           paddingTop: 10,
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <span
-              style={{ width: 8, height: 8, borderRadius: "50%", background: color5h }}
-            />
-            <span>5h window</span>
-          </span>
-          <span style={{ color: "var(--muted-foreground, #71717a)" }}>
-            <strong style={{ color: "var(--foreground, #09090b)" }}>{pct5h}%</strong>
-            {reset5h ? ` · ${reset5h}` : ""}
-          </span>
-        </div>
-
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <span
-              style={{ width: 8, height: 8, borderRadius: "50%", background: colorWeekly }}
-            />
-            <span>Weekly</span>
-          </span>
-          <span style={{ color: "var(--muted-foreground, #71717a)" }}>
-            <strong style={{ color: "var(--foreground, #09090b)" }}>{pctWeekly}%</strong>
-            {resetWeekly ? ` · ${resetWeekly}` : ""}
-          </span>
-        </div>
+        {[primary, secondary, ...extras]
+          .filter((w): w is QuotaWindowItem => Boolean(w))
+          .map((w, idx) => {
+            const dotColor =
+              idx === 0
+                ? colorPrimary
+                : idx === 1
+                  ? colorSecondary
+                  : w.remainingPercent <= threshold
+                    ? "#ef4444"
+                    : "#8b5cf6";
+            const resetStr = formatResetAt(w.resetAt);
+            return (
+              <div
+                key={w.label}
+                style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <span
+                    style={{ width: 8, height: 8, borderRadius: "50%", background: dotColor }}
+                  />
+                  <span>{w.label}</span>
+                </span>
+                <span style={{ color: "var(--muted-foreground, #71717a)" }}>
+                  <strong style={{ color: "var(--foreground, #09090b)" }}>
+                    {w.remainingPercent}%
+                  </strong>
+                  {resetStr ? ` · ${resetStr}` : ""}
+                </span>
+              </div>
+            );
+          })}
 
         <div
           style={{
@@ -973,7 +1013,7 @@ export function AntigravityPoolWidget() {
     <div style={{ ...cardStyle, display: "grid", gap: 12 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontWeight: 600, fontSize: 14 }}>Antigravity Quotas (5h)</span>
+          <span style={{ fontWeight: 600, fontSize: 14 }}>Antigravity Quotas</span>
           <StatusBadge
             status={state.paused ? "warning" : "ok"}
             label={state.paused ? "Paused" : "Active"}
@@ -1026,23 +1066,31 @@ export function AntigravityPoolWidget() {
 
               {groups.length === 0 ? (
                 <div style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-                  5h quotas not loaded yet
+                  Quotas not loaded yet
                 </div>
               ) : (
                 <div style={{ display: "grid", gap: 6 }}>
                   {groups.map((grp) => {
-                    const pct5h = grp.fiveHour?.remainingPercent ?? 100;
+                    const primary = grp.windows[0];
+                    const pct = primary?.remainingPercent ?? 100;
                     const thresh = acc.minQuotaByGroup?.[grp.name] ?? acc.minQuotaPercent;
-                    const reset5h = formatResetAt(grp.fiveHour?.resetAt ?? null);
+                    const resetStr = formatResetAt(primary?.resetAt ?? null);
                     const barColor =
-                      pct5h <= thresh ? "#ef4444" : pct5h <= thresh + 15 ? "#f59e0b" : "#22c55e";
+                      pct <= thresh ? "#ef4444" : pct <= thresh + 15 ? "#f59e0b" : "#22c55e";
                     return (
                       <div key={grp.name} style={{ display: "grid", gap: 3 }}>
                         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
-                          <span style={{ fontWeight: 500 }}>{grp.name}</span>
+                          <span style={{ fontWeight: 500 }}>
+                            {grp.name}
+                            {primary?.label ? (
+                              <span style={{ color: "var(--muted-foreground, #71717a)", fontWeight: 400 }}>
+                                {" "}({primary.label})
+                              </span>
+                            ) : null}
+                          </span>
                           <span style={{ color: "var(--muted-foreground, #71717a)" }}>
-                            <strong style={{ color: "var(--foreground, #09090b)" }}>{pct5h}%</strong>
-                            {reset5h ? ` · ${reset5h}` : ""}
+                            <strong style={{ color: "var(--foreground, #09090b)" }}>{pct}%</strong>
+                            {resetStr ? ` · ${resetStr}` : ""}
                           </span>
                         </div>
                         <div
@@ -1056,7 +1104,7 @@ export function AntigravityPoolWidget() {
                         >
                           <div
                             style={{
-                              width: `${pct5h}%`,
+                              width: `${pct}%`,
                               height: "100%",
                               borderRadius: 999,
                               background: barColor,
