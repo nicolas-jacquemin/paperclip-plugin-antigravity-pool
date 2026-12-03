@@ -4,6 +4,7 @@ import {
   usePluginAction,
   useHostNavigation,
   useHostContext,
+  useHostLocation,
   usePluginToast,
   MetricCard,
   StatusBadge,
@@ -356,10 +357,19 @@ const inputStyle: React.CSSProperties = {
   fontSize: 13,
 };
 
+function useCompanyHref(subpath: string): string {
+  const ctx = useHostContext();
+  const loc = useHostLocation();
+  const prefix =
+    ctx?.companyPrefix ||
+    (loc?.pathname ? loc.pathname.split("/").filter(Boolean)[0] : "") ||
+    "";
+  return prefix ? `/${prefix}/${subpath}` : `/${subpath}`;
+}
+
 export function AntigravitySidebarEntry() {
   const nav = useHostNavigation();
-  const ctx = useHostContext();
-  const href = ctx?.companyPrefix ? `/${ctx.companyPrefix}/antigravity-quotas` : "/antigravity-quotas";
+  const href = useCompanyHref("antigravity-quotas");
 
   return (
     <button
@@ -955,10 +965,8 @@ export function AntigravityQuotasPage() {
 export function AntigravityPoolWidget() {
   const { data: state } = usePluginData<PoolState>("getState");
   const nav = useHostNavigation();
-  const ctx = useHostContext();
+  const href = useCompanyHref("antigravity-quotas");
   if (!state) return null;
-
-  const href = ctx?.companyPrefix ? `/${ctx.companyPrefix}/antigravity-quotas` : "/antigravity-quotas";
   const sorted = state.accounts.slice().sort((a, b) => a.priority - b.priority);
 
   return (
