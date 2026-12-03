@@ -15,7 +15,17 @@ const STATUS_BADGE_STYLES: Record<string, { bg: string; fg: string; label: strin
   auth_required: { bg: "#f3e8ff", fg: "#6b21a8", label: "Auth Required" },
 };
 
-const MODEL_GROUPS = ["Pro/Hydrogen", "Flash", "Claude"];
+function formatResetAt(resetAt: string | null): string {
+  if (!resetAt) return "";
+  const d = new Date(resetAt);
+  if (Number.isNaN(d.getTime())) return resetAt;
+  return d.toLocaleString("fr-FR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 
 export function AntigravitySidebarEntry() {
   const nav = useHostNavigation();
@@ -289,60 +299,70 @@ export function AntigravityQuotasPage() {
                   </label>
                 </div>
 
-                {/* Barres de progression par groupe de modèles */}
+                {/* Barres de progression dynamiques par groupe/fenêtre de modèles */}
                 <div style={{ display: "grid", gap: 10 }}>
-                  {MODEL_GROUPS.map((group) => {
-                    const q = acc.quotas.find((item) => item.group === group);
-                    const pct = q ? q.remainingPercent : 100;
-                    const thresh = acc.minQuotaByGroup?.[group] ?? acc.minQuotaPercent;
-                    return (
-                      <div key={group} style={{ fontSize: 12 }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            marginBottom: 4,
-                          }}
-                        >
-                          <span>
-                            {group} (seuil {thresh}%)
-                          </span>
-                          <span>
-                            {q ? `${pct}% restant` : "Inconnu"}{" "}
-                            {q?.resetAt ? `• reset ${q.resetAt}` : ""}
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            position: "relative",
-                            height: 10,
-                            borderRadius: 999,
-                            background: "#e2e8f0",
-                            overflow: "hidden",
-                          }}
-                        >
+                  {acc.quotas.length === 0 ? (
+                    <div style={{ fontSize: 12, color: "#64748b" }}>
+                      Aucun quota chargé — cliquez sur <strong>Refresh Quotas</strong>.
+                    </div>
+                  ) : (
+                    acc.quotas.map((q) => {
+                      const pct = q.remainingPercent;
+                      const baseGroup = q.models?.[0] || q.group;
+                      const thresh =
+                        acc.minQuotaByGroup?.[q.group] ??
+                        acc.minQuotaByGroup?.[baseGroup] ??
+                        acc.minQuotaPercent;
+                      const resetLabel = formatResetAt(q.resetAt);
+                      return (
+                        <div key={q.group} style={{ fontSize: 12 }}>
                           <div
                             style={{
-                              width: `${pct}%`,
-                              height: "100%",
-                              background: pct <= thresh ? "#ef4444" : "#22c55e",
+                              display: "flex",
+                              justifyContent: "space-between",
+                              marginBottom: 4,
                             }}
-                          />
+                          >
+                            <span>
+                              {q.group} (seuil {thresh}%)
+                            </span>
+                            <span>
+                              <strong>{pct}% restant</strong>
+                              {resetLabel ? ` • reset ${resetLabel}` : ""}
+                            </span>
+                          </div>
                           <div
-                            title={`Seuil ${thresh}%`}
                             style={{
-                              position: "absolute",
-                              left: `${thresh}%`,
-                              top: 0,
-                              bottom: 0,
-                              width: 2,
-                              background: "#0f172a",
+                              position: "relative",
+                              height: 10,
+                              borderRadius: 999,
+                              background: "#e2e8f0",
+                              overflow: "hidden",
                             }}
-                          />
+                          >
+                            <div
+                              style={{
+                                width: `${pct}%`,
+                                height: "100%",
+                                background: pct <= thresh ? "#ef4444" : "#22c55e",
+                              }}
+                            />
+                            <div
+                              title={`Seuil ${thresh}%`}
+                              style={{
+                                position: "absolute",
+                                left: `${thresh}%`,
+                                top: 0,
+                                bottom: 0,
+                                width: 2,
+                                background: "#0f172a",
+                              }}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })
+                  )}
                 </div>
               </div>
             );

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -41,10 +42,25 @@ export interface PoolState {
 }
 
 const POOL_DIR = process.env.ANTIGRAVITY_POOL_DIR || "/app/data/antigravity-accounts";
+const LEGACY_GEMINI_AUTH_DIR = process.env.ANTIGRAVITY_LEGACY_AUTH_DIR || "/app/data/home/gemini";
 const AGY_BIN = process.env.ANTIGRAVITY_CLI_BIN || "/paperclip/.local/bin/agy";
 const STATE_PATH = path.join(POOL_DIR, "pool-state.json");
 
+async function ensureDefaultAuthMigrated(): Promise<void> {
+  const defaultHome = path.join(POOL_DIR, "default");
+  const defaultGemini = path.join(defaultHome, ".gemini");
+  await fs.mkdir(defaultHome, { recursive: true });
+  if (!fsSync.existsSync(defaultGemini) && fsSync.existsSync(LEGACY_GEMINI_AUTH_DIR)) {
+    try {
+      await fs.cp(LEGACY_GEMINI_AUTH_DIR, defaultGemini, { recursive: true, force: false });
+    } catch {
+      // Best-effort migration
+    }
+  }
+}
+
 async function readState(): Promise<PoolState> {
+  await ensureDefaultAuthMigrated();
   try {
     const raw = await fs.readFile(STATE_PATH, "utf8");
     return JSON.parse(raw) as PoolState;
@@ -81,22 +97,27 @@ async function writeStateAtomic(state: PoolState): Promise<void> {
 function parseAgyQuotaOutput(output: string): PoolQuotaEntry[] {
   const entries: PoolQuotaEntry[] = [];
   for (const line of output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
-    const pctMatch = line.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
+    const cols = line.split("\t").map((c) => c.trim());
+    if (cols.length < 3) continue;
+    const [rawGroup, windowLabel, pctStr, rawReset] = cols;
+    const pctMatch = pctStr.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
     if (!pctMatch) continue;
     const remainingPercent = Math.max(0, Math.min(100, Math.round(Number(pctMatch[1]))));
-    const lower = line.toLowerCase();
-    let group = "Pro/Hydrogen";
-    if (lower.includes("claude") || lower.includes("sonnet") || lower.includes("opus")) {
-      group = "Claude";
-    } else if (lower.includes("flash") || lower.includes("lite")) {
-      group = "Flash";
-    } else if (!lower.includes("pro") && !lower.includes("hydrogen") && !lower.includes("argon")) {
-      continue;
-    }
-    let resetAt: string | null = null;
-    const isoMatch = line.match(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)/);
-    if (isoMatch) resetAt = isoMatch[1];
-    entries.push({ group, models: [], remainingPercent, resetAt });
+    const resetAt =
+      rawReset && rawReset !== "1970-01-01T00:00:00Z" && /^\d{4}-\d{2}-\d{2}T/.test(rawReset)
+        ? rawReset
+        : null;
+    const shortWindow = /five\s*hour/i.test(windowLabel)
+      ? "5h"
+      : /weekly/i.test(windowLabel)
+        ? "Weekly"
+        : windowLabel;
+    entries.push({
+      group: `${rawGroup} (${shortWindow})`,
+      models: [rawGroup],
+      remainingPercent,
+      resetAt,
+    });
   }
   return entries;
 }
@@ -130,7 +151,7 @@ export async function listModels(): Promise<DiscoveredModel[]> {
   const active = state.accounts.find((a) => a.id === state.activeAccountId) ?? state.accounts[0];
   const homeDir = active?.homeDir || process.env.HOME || "/paperclip";
   try {
-    const { stdout } = await pexecFile(AGY_BIN, ["models", "list"], {
+    const { stdout } = await pexecFile(AGY_BIN, ["models"], {
       env: { ...process.env, HOME: homeDir, NO_BROWSER: "1" },
       timeout: 15_000,
     });
@@ -138,25 +159,41 @@ export async function listModels(): Promise<DiscoveredModel[]> {
     const seen = new Set<string>();
     for (const line of stdout.split(/\r?\n/)) {
       const clean = line.trim();
-      if (!clean || clean.startsWith("#") || clean.startsWith("-") || clean.startsWith("ID")) continue;
-      const match = clean.match(/^([a-zA-Z0-9._:/-]+)(?:\s{2,}|\s+-\s+|\s+\|\s+)(.+)$/);
-      const id = match ? match[1].trim() : clean.split(/\s+/)[0];
-      if (!id || seen.has(id) || id.length < 3) continue;
+      if (
+        !clean ||
+        clean.startsWith("#") ||
+        clean.startsWith("-") ||
+        clean.startsWith("ID") ||
+        /^fetching\s+/i.test(clean)
+      ) {
+        continue;
+      }
+      const tabParts = clean.split("\t").map((p) => p.trim()).filter(Boolean);
+      const id = tabParts.length >= 2 ? tabParts[0] : "";
+      const label = tabParts.length >= 2 ? tabParts[1] : "";
+      if (!id || seen.has(id) || id.length < 3 || /\s/.test(id)) continue;
       seen.add(id);
-      items.push({ id, label: match ? match[2].trim() : id });
+      items.push({ id, label: label || id });
     }
     if (items.length > 0) {
       cachedModels = { items, at: Date.now() };
       return items;
     }
   } catch {
-    // Fallback to empty if `agy models` is unavailable
+    // Fallback to cached if `agy models` is unavailable
   }
   return cachedModels?.items ?? [];
 }
 
 export async function getState(): Promise<PoolState> {
-  return readState();
+  const state = await readState();
+  const needsInitialFetch = state.accounts.some(
+    (a) => a.quotas.length === 0 && !a.lastQuotaCheck && a.status !== "auth_required",
+  );
+  if (needsInitialFetch) {
+    return refreshQuotas();
+  }
+  return state;
 }
 
 export async function refreshQuotas(accountId?: string): Promise<PoolState> {
@@ -165,7 +202,7 @@ export async function refreshQuotas(accountId?: string): Promise<PoolState> {
     const acc = state.accounts[i];
     if (accountId && acc.id !== accountId) continue;
     try {
-      const { stdout, stderr } = await pexecFile(AGY_BIN, ["quota"], {
+      const { stdout, stderr } = await pexecFile(AGY_BIN, ["usage"], {
         env: { ...process.env, HOME: acc.homeDir, NO_BROWSER: "1" },
         timeout: 15_000,
       });
