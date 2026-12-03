@@ -484,6 +484,16 @@ export function AntigravityQuotasPage() {
     }
   }, [remoteState]);
 
+  // Poll getState every 30s while tab is visible (instant read from worker)
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        refresh();
+      }
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [refresh]);
+
   const handleRefresh = async () => {
     setBusy(true);
     try {
@@ -1003,9 +1013,19 @@ export function AntigravityQuotasPage() {
 }
 
 export function AntigravityPoolWidget() {
-  const { data: state } = usePluginData<PoolState>("getState");
+  const { data: state, refresh } = usePluginData<PoolState>("getState");
   const nav = useHostNavigation();
   const href = useCompanyHref("antigravity-quotas");
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        refresh();
+      }
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [refresh]);
+
   if (!state) return null;
   const sorted = state.accounts.slice().sort((a, b) => a.priority - b.priority);
 
@@ -1143,6 +1163,15 @@ export function AntigravityRunPanel() {
   useEffect(() => {
     if (remoteState) setState(remoteState);
   }, [remoteState]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        refresh();
+      }
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [refresh]);
 
   const handleRefresh = async () => {
     setBusy(true);

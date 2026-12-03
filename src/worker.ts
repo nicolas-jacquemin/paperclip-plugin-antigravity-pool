@@ -258,40 +258,270 @@ function decodeJwtEmail(idToken?: string): string | null {
   }
 }
 
+const CLOUDCODE_DAILY_URL = "https://daily-cloudcode-pa.googleapis.com";
+const CLOUDCODE_PROD_URL = "https://cloudcode-pa.googleapis.com";
+
+interface StoredOAuthTokenFile {
+  token?: {
+    access_token?: string;
+    token_type?: string;
+    refresh_token?: string;
+    expiry?: string;
+    expires_in?: number;
+  };
+  auth_method?: string;
+  id_token_email?: string;
+}
+
+async function readAndEnsureFreshAccessToken(
+  homeDir: string,
+): Promise<{ accessToken: string | null; email: string | null; authError?: boolean }> {
+  const tokenPath = getTokenFilePath(homeDir);
+  let parsed: StoredOAuthTokenFile;
+  try {
+    const raw = await fs.readFile(tokenPath, "utf8");
+    parsed = JSON.parse(raw) as StoredOAuthTokenFile;
+  } catch {
+    return { accessToken: null, email: null, authError: true };
+  }
+
+  const email = typeof parsed.id_token_email === "string" ? parsed.id_token_email : null;
+  const tok = parsed.token;
+  if (!tok?.access_token && !tok?.refresh_token) {
+    return { accessToken: null, email, authError: true };
+  }
+
+  const expiryMs = tok.expiry ? Date.parse(tok.expiry) : 0;
+  const isExpiring = !tok.access_token || !expiryMs || expiryMs - Date.now() < 60_000;
+  if (!isExpiring && tok.access_token) {
+    return { accessToken: tok.access_token, email };
+  }
+
+  if (!tok.refresh_token) {
+    return { accessToken: null, email, authError: true };
+  }
+
+  try {
+    const resp = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: tok.refresh_token,
+        client_id: ANTIGRAVITY_OAUTH_CLIENT_ID,
+        client_secret: ANTIGRAVITY_OAUTH_CLIENT_SECRET,
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      if (/invalid_grant|unauthorized|revoked/i.test(txt)) {
+        return { accessToken: null, email, authError: true };
+      }
+      return { accessToken: tok.access_token || null, email };
+    }
+    const refreshed = (await resp.json()) as {
+      access_token: string;
+      expires_in?: number;
+      token_type?: string;
+    };
+    const expiresIn = typeof refreshed.expires_in === "number" ? refreshed.expires_in : 3599;
+    const nextPayload: StoredOAuthTokenFile = {
+      ...parsed,
+      token: {
+        ...tok,
+        access_token: refreshed.access_token,
+        token_type: refreshed.token_type || tok.token_type || "Bearer",
+        expires_in: expiresIn,
+        expiry: new Date(Date.now() + expiresIn * 1000).toISOString(),
+      },
+    };
+    await fs.writeFile(tokenPath, JSON.stringify(nextPayload, null, 2), { mode: 0o600 }).catch(() => {});
+    return { accessToken: refreshed.access_token, email };
+  } catch {
+    return { accessToken: tok.access_token || null, email };
+  }
+}
+
+function normalizeWindowLabel(windowLabel: string): string {
+  return /five\s*hour/i.test(windowLabel)
+    ? "5h"
+    : /daily/i.test(windowLabel)
+      ? "Daily"
+      : /weekly/i.test(windowLabel)
+        ? "Weekly"
+        : /monthly/i.test(windowLabel)
+          ? "Monthly"
+          : windowLabel.replace(/\s*Limit\s*Remaining\s*/i, "").trim() || windowLabel;
+}
+
+async function fetchQuotaDirectHttp(
+  acc: PoolAccount,
+): Promise<{ quotas: PoolQuotaEntry[] | null; authError?: boolean }> {
+  const { accessToken, email, authError } = await readAndEnsureFreshAccessToken(acc.homeDir);
+  if (email) acc.email = email;
+  if (authError || !accessToken) {
+    return { quotas: null, authError: true };
+  }
+
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+    "User-Agent": "antigravity/1.5.23",
+  };
+
+  try {
+    let projectId = "aicode-consumers";
+    const lcaResp = await fetch(`${CLOUDCODE_DAILY_URL}/v1internal:loadCodeAssist`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (lcaResp.status === 401 || lcaResp.status === 403) {
+      return { quotas: null, authError: true };
+    }
+    if (lcaResp.ok) {
+      const lca = (await lcaResp.json()) as { cloudaicompanionProject?: string };
+      if (lca.cloudaicompanionProject) projectId = lca.cloudaicompanionProject;
+    }
+
+    type SummaryResp = {
+      groups?: Array<{
+        displayName?: string;
+        buckets?: Array<{
+          window?: string;
+          resetTime?: string;
+          remainingFraction?: number;
+        }>;
+      }>;
+    };
+
+    const [dailyRes, prodRes] = await Promise.all([
+      fetch(`${CLOUDCODE_DAILY_URL}/v1internal:retrieveUserQuotaSummary`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: projectId }),
+        signal: AbortSignal.timeout(5_000),
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<SummaryResp>) : null))
+        .catch(() => null),
+      fetch(`${CLOUDCODE_PROD_URL}/v1internal:retrieveUserQuotaSummary`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: "aicode-consumers" }),
+        signal: AbortSignal.timeout(5_000),
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<SummaryResp>) : null))
+        .catch(() => null),
+    ]);
+
+    const groups = dailyRes?.groups?.length ? dailyRes.groups : prodRes?.groups;
+    if (!groups || groups.length === 0) {
+      return { quotas: null };
+    }
+
+    const entries: PoolQuotaEntry[] = [];
+    for (const grp of groups) {
+      const rawGroup = grp.displayName?.trim();
+      if (!rawGroup || !Array.isArray(grp.buckets)) continue;
+      for (const b of grp.buckets) {
+        if (typeof b.remainingFraction !== "number") continue;
+        const pct = Math.max(0, Math.min(100, Math.round(b.remainingFraction * 100)));
+        const winLabel = normalizeWindowLabel(b.window || "Quota");
+        const rawReset = b.resetTime;
+        const resetAt =
+          rawReset && rawReset !== "1970-01-01T00:00:00Z" && /^\d{4}-\d{2}-\d{2}T/.test(rawReset)
+            ? rawReset
+            : null;
+        entries.push({
+          group: `${rawGroup} (${winLabel})`,
+          models: [rawGroup],
+          remainingPercent: pct,
+          resetAt,
+        });
+      }
+    }
+
+    return { quotas: entries.length > 0 ? entries : null };
+  } catch {
+    return { quotas: null };
+  }
+}
+
+async function refreshSingleAccount(acc: PoolAccount, activeAccountId: string): Promise<void> {
+  acc.email = readTokenEmailSync(acc.homeDir) ?? acc.email ?? null;
+  const direct = await fetchQuotaDirectHttp(acc);
+  if (direct.authError) {
+    acc.status = "auth_required";
+    acc.lastQuotaCheck = new Date().toISOString();
+    return;
+  }
+  if (direct.quotas && direct.quotas.length > 0) {
+    acc.quotas = direct.quotas;
+    if (acc.status === "auth_required") {
+      acc.status = acc.id === activeAccountId ? "active" : "standby";
+    }
+    acc.status = evaluateAccountEligibility(acc, acc.id === activeAccountId);
+    acc.lastQuotaCheck = new Date().toISOString();
+    return;
+  }
+
+  // Fallback to `agy usage` CLI if direct HTTP returned empty
+  try {
+    const { stdout, stderr } = await pexecFile(AGY_BIN, ["usage"], {
+      env: { ...process.env, HOME: acc.homeDir, NO_BROWSER: "1" },
+      timeout: 15_000,
+    });
+    const combined = `${stdout}\n${stderr}`;
+    if (/please sign in|auth|login|unauthenticated|invalid_grant|expired/i.test(combined)) {
+      acc.status = "auth_required";
+    } else {
+      const parsed = parseAgyQuotaOutput(combined);
+      if (parsed.length > 0) acc.quotas = parsed;
+      if (acc.status === "auth_required") {
+        acc.status = acc.id === activeAccountId ? "active" : "standby";
+      }
+      acc.status = evaluateAccountEligibility(acc, acc.id === activeAccountId);
+    }
+    acc.lastQuotaCheck = new Date().toISOString();
+  } catch (err) {
+    const errObj = err as { message?: string; stdout?: string; stderr?: string };
+    const msg = `${errObj?.message ?? String(err)}\n${errObj?.stdout ?? ""}\n${errObj?.stderr ?? ""}`;
+    if (/please sign in|auth|login|unauthenticated|invalid_grant|expired/i.test(msg)) {
+      acc.status = "auth_required";
+    }
+    acc.lastQuotaCheck = new Date().toISOString();
+  }
+}
+
+let refreshInFlight: Promise<PoolState> | null = null;
+
 export async function refreshQuotas(accountId?: string): Promise<PoolState> {
-  const state = await readState();
-  for (let i = 0; i < state.accounts.length; i++) {
-    const acc = state.accounts[i];
-    if (accountId && acc.id !== accountId) continue;
-    acc.email = readTokenEmailSync(acc.homeDir) ?? acc.email ?? null;
+  if (!accountId && refreshInFlight) {
+    return refreshInFlight;
+  }
+  const run = (async () => {
+    const state = await readState();
+    const targets = accountId
+      ? state.accounts.filter((a) => a.id === accountId)
+      : state.accounts;
+    await Promise.allSettled(
+      targets.map((acc) => refreshSingleAccount(acc, state.activeAccountId)),
+    );
+    await writeStateAtomic(state);
+    return state;
+  })();
+
+  if (!accountId) {
+    refreshInFlight = run;
     try {
-      const { stdout, stderr } = await pexecFile(AGY_BIN, ["usage"], {
-        env: { ...process.env, HOME: acc.homeDir, NO_BROWSER: "1" },
-        timeout: 15_000,
-      });
-      const combined = `${stdout}\n${stderr}`;
-      if (/please sign in|auth|login|unauthenticated|invalid_grant|expired/i.test(combined)) {
-        acc.status = "auth_required";
-      } else {
-        const parsed = parseAgyQuotaOutput(combined);
-        if (parsed.length > 0) acc.quotas = parsed;
-        if (acc.status === "auth_required") {
-          acc.status = acc.id === state.activeAccountId ? "active" : "standby";
-        }
-        acc.status = evaluateAccountEligibility(acc, acc.id === state.activeAccountId);
-      }
-      acc.lastQuotaCheck = new Date().toISOString();
-    } catch (err) {
-      const errObj = err as { message?: string; stdout?: string; stderr?: string };
-      const msg = `${errObj?.message ?? String(err)}\n${errObj?.stdout ?? ""}\n${errObj?.stderr ?? ""}`;
-      if (/please sign in|auth|login|unauthenticated|invalid_grant|expired/i.test(msg)) {
-        acc.status = "auth_required";
-      }
-      acc.lastQuotaCheck = new Date().toISOString();
+      return await run;
+    } finally {
+      refreshInFlight = null;
     }
   }
-  await writeStateAtomic(state);
-  return state;
+  return run;
 }
 
 export async function updateAccountConfig(
@@ -512,22 +742,17 @@ export async function removeAccount(id: string): Promise<PoolState> {
   return state;
 }
 
-// Lightweight 5-minute periodic refresh if a run happened recently (last 30m)
+// Fast background quota sync every 30 seconds via direct CloudCode HTTP API
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
 export function startBackgroundQuotaSync(): void {
   if (refreshTimer) return;
   refreshTimer = setInterval(async () => {
     try {
-      const state = await readState();
-      if (!state.lastRunAt) return;
-      const elapsed = Date.now() - Date.parse(state.lastRunAt);
-      if (elapsed <= 30 * 60 * 1000) {
-        await refreshQuotas();
-      }
+      await refreshQuotas();
     } catch {
       // Ignore background errors
     }
-  }, 5 * 60 * 1000);
+  }, 30_000);
 }
 
 export const rpcHandlers = {
