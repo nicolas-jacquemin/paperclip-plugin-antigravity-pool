@@ -114,6 +114,10 @@ export function AntigravityQuotasPage() {
   const setActiveAction = usePluginAction("setActiveAccount");
   const updateConfigAction = usePluginAction("updateAccountConfig");
   const addAccountAction = usePluginAction("addAccount");
+  const removeAccountAction = usePluginAction("removeAccount");
+  const disconnectAccountAction = usePluginAction("disconnectAccount");
+  const startOAuthAction = usePluginAction("startOAuth");
+  const submitOAuthCodeAction = usePluginAction("submitOAuthCode");
 
   // Keep local state copy so background refreshes never blank/unmount the page
   const [state, setState] = useState<PoolState | null>(null);
@@ -124,7 +128,15 @@ export function AntigravityQuotasPage() {
   const [newId, setNewId] = useState("");
   const [newLabel, setNewLabel] = useState("");
   const [newMinQuota, setNewMinQuota] = useState(15);
-  const [loginCmd, setLoginCmd] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [oauthModal, setOauthModal] = useState<{
+    accountId: string;
+    label: string;
+    authUrl: string;
+    code: string;
+    submitting: boolean;
+    error: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (remoteState) {
@@ -201,19 +213,90 @@ export function AntigravityQuotasPage() {
     }
   };
 
+  const handleStartOAuth = async (accountId: string, label: string) => {
+    try {
+      const res = (await startOAuthAction({ accountId })) as { authUrl?: string } | undefined;
+      if (res?.authUrl) {
+        setOauthModal({
+          accountId,
+          label,
+          authUrl: res.authUrl,
+          code: "",
+          submitting: false,
+          error: null,
+        });
+      }
+    } catch (err) {
+      toast?.({
+        title: err instanceof Error ? err.message : "Erreur OAuth",
+        tone: "error",
+      });
+    }
+  };
+
+  const handleSubmitOAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oauthModal || !oauthModal.code.trim()) return;
+    setOauthModal((prev) => (prev ? { ...prev, submitting: true, error: null } : prev));
+    try {
+      const updated = (await submitOAuthCodeAction({
+        accountId: oauthModal.accountId,
+        code: oauthModal.code.trim(),
+      })) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+      else refresh();
+      toast?.({ title: `Compte ${oauthModal.label} connecté`, tone: "success" });
+      setOauthModal(null);
+    } catch (err) {
+      setOauthModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              submitting: false,
+              error: err instanceof Error ? err.message : "Échec de la validation du code",
+            }
+          : prev,
+      );
+    }
+  };
+
+  const handleDisconnect = async (account: PoolAccount) => {
+    const updated = (await disconnectAccountAction({ accountId: account.id })) as
+      | PoolState
+      | undefined;
+    if (updated?.accounts) setState(updated);
+    else refresh();
+    toast?.({ title: `${account.label} déconnecté`, tone: "warn" });
+  };
+
+  const handleRemove = async (account: PoolAccount) => {
+    const updated = (await removeAccountAction({ id: account.id })) as PoolState | undefined;
+    if (updated?.accounts) setState(updated);
+    else refresh();
+    setConfirmDeleteId(null);
+    toast?.({ title: `${account.label} supprimé`, tone: "info" });
+  };
+
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    const idToCreate = newId.trim();
+    const labelToCreate = newLabel.trim() || idToCreate;
     const res = (await addAccountAction({
-      id: newId,
-      label: newLabel,
+      id: idToCreate,
+      label: labelToCreate,
       minQuotaPercent: newMinQuota,
-    })) as { state?: PoolState; loginCommand?: string } | undefined;
+    })) as { state?: PoolState } | undefined;
     if (res?.state?.accounts) setState(res.state);
     else refresh();
-    if (res?.loginCommand) setLoginCmd(res.loginCommand);
     setNewId("");
     setNewLabel("");
     setShowAdd(false);
+    // Open integrated OAuth flow immediately for the newly added account
+    const createdAcc = res?.state?.accounts.find((a) => a.label === labelToCreate) ?? {
+      id: idToCreate.replace(/[^a-zA-Z0-9_-]/g, ""),
+      label: labelToCreate,
+    };
+    await handleStartOAuth(createdAcc.id, createdAcc.label);
   };
 
   if (!state) {
@@ -281,25 +364,96 @@ export function AntigravityQuotasPage() {
         />
       </div>
 
-      {loginCmd && (
+      {/* Alerte credentials expirés / manquants */}
+      {state.accounts.some((a) => a.status === "auth_required") && (
         <div
           style={{
             ...cardStyle,
-            borderColor: "var(--primary, #3b82f6)",
+            borderColor: "#f59e0b",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
             fontSize: 13,
           }}
         >
-          <strong>Connexion OAuth requise :</strong> exécutez dans le pod :{" "}
-          <code
-            style={{
-              padding: "2px 6px",
-              borderRadius: 4,
-              background: "var(--muted, #f4f4f5)",
-              fontSize: 12,
-            }}
-          >
-            {loginCmd}
-          </code>
+          <span>
+            <strong>Authentification requise :</strong> certains comptes ont des credentials expirés
+            ou absents.
+          </span>
+          <div style={{ display: "flex", gap: 8 }}>
+            {state.accounts
+              .filter((a) => a.status === "auth_required")
+              .map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => void handleStartOAuth(a.id, a.label)}
+                  style={btnPrimaryStyle}
+                >
+                  Reconnecter {a.label}
+                </button>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {/* Modale OAuth2 PKCE intégrée */}
+      {oauthModal && (
+        <div
+          style={{
+            ...cardStyle,
+            borderColor: "var(--primary, #18181b)",
+            display: "grid",
+            gap: 12,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <strong style={{ fontSize: 15 }}>
+              Connexion Google OAuth — {oauthModal.label}
+            </strong>
+            <button type="button" onClick={() => setOauthModal(null)} style={btnStyle}>
+              Fermer
+            </button>
+          </div>
+          <div style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
+            1. Cliquez sur le bouton ci-dessous pour vous connecter à Google.
+            <br />
+            2. Copiez le code affiché sur <code>antigravity.google/oauth-callback</code> et collez-le
+            ici.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <a
+              href={oauthModal.authUrl}
+              target="_blank"
+              rel="noreferrer"
+              style={{ ...btnPrimaryStyle, textDecoration: "none" }}
+            >
+              Ouvrir Google Login ↗
+            </a>
+          </div>
+          <form onSubmit={handleSubmitOAuth} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input
+              style={{ ...inputStyle, flex: 1, minWidth: 260 }}
+              value={oauthModal.code}
+              onChange={(e) =>
+                setOauthModal((prev) => (prev ? { ...prev, code: e.target.value } : prev))
+              }
+              placeholder="Collez le code d'autorisation Google (ou l'URL complète)"
+              required
+            />
+            <button
+              type="submit"
+              disabled={oauthModal.submitting}
+              style={btnPrimaryStyle}
+            >
+              {oauthModal.submitting ? "Validation…" : "Valider le code"}
+            </button>
+          </form>
+          {oauthModal.error && (
+            <div style={{ fontSize: 12, color: "#ef4444" }}>{oauthModal.error}</div>
+          )}
         </div>
       )}
 
@@ -376,20 +530,69 @@ export function AntigravityQuotasPage() {
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                     <span style={{ fontWeight: 600, fontSize: 15 }}>{acc.label}</span>
+                    {acc.email && (
+                      <span style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
+                        {acc.email}
+                      </span>
+                    )}
                     <span style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-                      {acc.id} &middot; priorité {acc.priority}
+                      ({acc.id} &middot; priorité {acc.priority})
                     </span>
                     <StatusBadge status={badge.status} label={badge.label} />
                   </div>
-                  {acc.id !== state.activeAccountId && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    {acc.id !== state.activeAccountId && acc.status !== "auth_required" && (
+                      <button
+                        type="button"
+                        onClick={() => handleActivate(acc.id)}
+                        style={btnStyle}
+                      >
+                        Activer
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => handleActivate(acc.id)}
-                      style={btnStyle}
+                      onClick={() => void handleStartOAuth(acc.id, acc.label)}
+                      style={acc.status === "auth_required" ? btnPrimaryStyle : btnStyle}
                     >
-                      Activer
+                      {acc.status === "auth_required" ? "Connecter" : "Reconnecter"}
                     </button>
-                  )}
+                    {acc.status !== "auth_required" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDisconnect(acc)}
+                        style={btnStyle}
+                      >
+                        Déconnecter
+                      </button>
+                    )}
+                    {confirmDeleteId === acc.id ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemove(acc)}
+                          style={{ ...btnStyle, borderColor: "#ef4444", color: "#ef4444" }}
+                        >
+                          Confirmer
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          style={btnStyle}
+                        >
+                          Annuler
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(acc.id)}
+                        style={{ ...btnStyle, color: "#ef4444" }}
+                      >
+                        Supprimer
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Contrôle fluide du seuil minimum (sans refresh pendant le drag) */}

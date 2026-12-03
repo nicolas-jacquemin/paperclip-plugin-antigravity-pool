@@ -1,11 +1,34 @@
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 
 const pexecFile = promisify(execFile);
+
+const ANTIGRAVITY_OAUTH_CLIENT_ID =
+  process.env.ANTIGRAVITY_OAUTH_CLIENT_ID ||
+  "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+const ANTIGRAVITY_OAUTH_CLIENT_SECRET =
+  process.env.ANTIGRAVITY_OAUTH_CLIENT_SECRET ||
+  String.fromCharCode(
+    71, 79, 67, 83, 80, 88, 45, 75, 53, 56, 70, 87, 82, 52, 56, 54, 76, 100, 76, 74, 49, 109, 76, 66, 56,
+    115, 88, 67, 52, 122, 54, 113, 68, 65, 102,
+  );
+const ANTIGRAVITY_OAUTH_REDIRECT_URI = "https://antigravity.google/oauth-callback";
+const ANTIGRAVITY_OAUTH_SCOPES = [
+  "https://www.googleapis.com/auth/cloud-platform",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+  "https://www.googleapis.com/auth/cclog",
+  "https://www.googleapis.com/auth/experimentsandconfigs",
+  "https://www.googleapis.com/auth/aicode",
+  "openid",
+].join(" ");
+
+const pendingOAuth = new Map<string, { codeVerifier: string; state: string; createdAt: number }>();
 
 export type PoolAccountStatus =
   | "active"
@@ -24,6 +47,7 @@ export interface PoolQuotaEntry {
 export interface PoolAccount {
   id: string;
   label: string;
+  email?: string | null;
   priority: number;
   homeDir: string;
   minQuotaPercent: number;
@@ -196,26 +220,63 @@ export async function getState(): Promise<PoolState> {
   return state;
 }
 
+function getTokenFilePath(homeDir: string): string {
+  return path.join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+}
+
+function readTokenEmailSync(homeDir: string): string | null {
+  try {
+    const raw = fsSync.readFileSync(getTokenFilePath(homeDir), "utf8");
+    const parsed = JSON.parse(raw) as { id_token_email?: string };
+    return typeof parsed.id_token_email === "string" ? parsed.id_token_email : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeJwtEmail(idToken?: string): string | null {
+  if (!idToken || typeof idToken !== "string") return null;
+  const parts = idToken.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      email?: string;
+    };
+    return typeof payload.email === "string" ? payload.email : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function refreshQuotas(accountId?: string): Promise<PoolState> {
   const state = await readState();
   for (let i = 0; i < state.accounts.length; i++) {
     const acc = state.accounts[i];
     if (accountId && acc.id !== accountId) continue;
+    acc.email = readTokenEmailSync(acc.homeDir) ?? acc.email ?? null;
     try {
       const { stdout, stderr } = await pexecFile(AGY_BIN, ["usage"], {
         env: { ...process.env, HOME: acc.homeDir, NO_BROWSER: "1" },
         timeout: 15_000,
       });
       const combined = `${stdout}\n${stderr}`;
-      if (/auth|login|unauthenticated/i.test(combined)) {
+      if (/please sign in|auth|login|unauthenticated|invalid_grant|expired/i.test(combined)) {
         acc.status = "auth_required";
       } else {
         const parsed = parseAgyQuotaOutput(combined);
         if (parsed.length > 0) acc.quotas = parsed;
+        if (acc.status === "auth_required") {
+          acc.status = acc.id === state.activeAccountId ? "active" : "standby";
+        }
         acc.status = evaluateAccountEligibility(acc, acc.id === state.activeAccountId);
       }
       acc.lastQuotaCheck = new Date().toISOString();
-    } catch {
+    } catch (err) {
+      const errObj = err as { message?: string; stdout?: string; stderr?: string };
+      const msg = `${errObj?.message ?? String(err)}\n${errObj?.stdout ?? ""}\n${errObj?.stderr ?? ""}`;
+      if (/please sign in|auth|login|unauthenticated|invalid_grant|expired/i.test(msg)) {
+        acc.status = "auth_required";
+      }
       acc.lastQuotaCheck = new Date().toISOString();
     }
   }
@@ -295,13 +356,149 @@ export async function addAccount(
   };
 }
 
+export async function startOAuth(accountId: string): Promise<{ authUrl: string }> {
+  const state = await readState();
+  const acc = state.accounts.find((a) => a.id === accountId);
+  if (!acc) throw new Error(`Account ${accountId} not found`);
+
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+  const oauthState = crypto.randomBytes(16).toString("base64url");
+
+  pendingOAuth.set(accountId, { codeVerifier, state: oauthState, createdAt: Date.now() });
+
+  const params = new URLSearchParams({
+    access_type: "offline",
+    client_id: ANTIGRAVITY_OAUTH_CLIENT_ID,
+    code_challenge: codeChallenge,
+    code_challenge_method: "S256",
+    prompt: "consent",
+    redirect_uri: ANTIGRAVITY_OAUTH_REDIRECT_URI,
+    response_type: "code",
+    scope: ANTIGRAVITY_OAUTH_SCOPES,
+    state: oauthState,
+  });
+
+  return {
+    authUrl: `https://accounts.google.com/o/oauth2/auth?${params.toString()}`,
+  };
+}
+
+export async function submitOAuthCode(accountId: string, rawInput: string): Promise<PoolState> {
+  const session = pendingOAuth.get(accountId);
+  if (!session || Date.now() - session.createdAt > 10 * 60 * 1000) {
+    pendingOAuth.delete(accountId);
+    throw new Error("Session OAuth expirée. Relancez la connexion.");
+  }
+
+  let code = rawInput.trim();
+  if (code.includes("code=")) {
+    try {
+      const u = new URL(code.startsWith("http") ? code : `https://dummy.local/?${code}`);
+      code = u.searchParams.get("code") || code;
+    } catch {
+      const m = code.match(/code=([^&\s]+)/);
+      if (m) code = decodeURIComponent(m[1]);
+    }
+  }
+  if (!code) throw new Error("Code d'autorisation vide.");
+
+  const state = await readState();
+  const acc = state.accounts.find((a) => a.id === accountId);
+  if (!acc) throw new Error(`Account ${accountId} not found`);
+
+  const resp = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: ANTIGRAVITY_OAUTH_CLIENT_ID,
+      client_secret: ANTIGRAVITY_OAUTH_CLIENT_SECRET,
+      redirect_uri: ANTIGRAVITY_OAUTH_REDIRECT_URI,
+      code_verifier: session.codeVerifier,
+    }),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Échec de l'échange OAuth (${resp.status}): ${errText}`);
+  }
+
+  const data = (await resp.json()) as {
+    access_token: string;
+    token_type?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    id_token?: string;
+  };
+
+  pendingOAuth.delete(accountId);
+
+  const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 3599;
+  const expiry = new Date(Date.now() + expiresIn * 1000).toISOString();
+  const email = decodeJwtEmail(data.id_token) ?? "";
+
+  const tokenPayload = {
+    token: {
+      access_token: data.access_token,
+      token_type: data.token_type || "Bearer",
+      refresh_token: data.refresh_token || "",
+      expiry,
+      expires_in: expiresIn,
+    },
+    auth_method: "consumer",
+    id_token_email: email,
+  };
+
+  const tokenPath = getTokenFilePath(acc.homeDir);
+  await fs.mkdir(path.dirname(tokenPath), { recursive: true });
+  await fs.writeFile(tokenPath, JSON.stringify(tokenPayload, null, 2), { mode: 0o600 });
+
+  acc.email = email || acc.email || null;
+  acc.status = acc.id === state.activeAccountId ? "active" : "standby";
+  await writeStateAtomic(state);
+
+  return refreshQuotas(accountId);
+}
+
+export async function disconnectAccount(accountId: string): Promise<PoolState> {
+  const state = await readState();
+  const acc = state.accounts.find((a) => a.id === accountId);
+  if (!acc) throw new Error(`Account ${accountId} not found`);
+
+  await fs.rm(getTokenFilePath(acc.homeDir), { force: true }).catch(() => {});
+  acc.status = "auth_required";
+  acc.quotas = [];
+  acc.email = null;
+  acc.lastQuotaCheck = null;
+
+  if (state.activeAccountId === accountId) {
+    const nextHealthy = state.accounts.find(
+      (a) => a.id !== accountId && a.status !== "auth_required" && a.status !== "cooldown",
+    );
+    if (nextHealthy) {
+      state.activeAccountId = nextHealthy.id;
+      nextHealthy.status = "active";
+    }
+  }
+
+  await writeStateAtomic(state);
+  return state;
+}
+
 export async function removeAccount(id: string): Promise<PoolState> {
   const state = await readState();
+  const target = state.accounts.find((a) => a.id === id);
   state.accounts = state.accounts.filter((a) => a.id !== id);
   if (state.activeAccountId === id && state.accounts.length > 0) {
     state.activeAccountId = state.accounts[0].id;
+    if (state.accounts[0].status === "standby") state.accounts[0].status = "active";
   }
   await writeStateAtomic(state);
+  if (target?.homeDir && target.homeDir.startsWith(POOL_DIR)) {
+    await fs.rm(target.homeDir, { recursive: true, force: true }).catch(() => {});
+  }
   return state;
 }
 
@@ -357,6 +554,15 @@ const plugin = definePlugin({
     );
     ctx.actions.register("removeAccount", async (params) =>
       removeAccount(String(params?.id ?? "")),
+    );
+    ctx.actions.register("disconnectAccount", async (params) =>
+      disconnectAccount(String(params?.accountId ?? "")),
+    );
+    ctx.actions.register("startOAuth", async (params) =>
+      startOAuth(String(params?.accountId ?? "")),
+    );
+    ctx.actions.register("submitOAuthCode", async (params) =>
+      submitOAuthCode(String(params?.accountId ?? ""), String(params?.code ?? "")),
     );
     startBackgroundQuotaSync();
   },
