@@ -219,7 +219,10 @@ export async function listModels(): Promise<DiscoveredModel[]> {
   return cachedModels?.items ?? [];
 }
 
+let lastUiPollAt = 0;
+
 export async function getState(): Promise<PoolState> {
+  lastUiPollAt = Date.now();
   const state = await readState();
   const needsInitialFetch = state.accounts.some(
     (a) => a.quotas.length === 0 && !a.lastQuotaCheck && a.status !== "auth_required",
@@ -258,321 +261,8 @@ function decodeJwtEmail(idToken?: string): string | null {
   }
 }
 
-const CLOUDCODE_DAILY_URL = "https://daily-cloudcode-pa.googleapis.com";
-const CLOUDCODE_PROD_URL = "https://cloudcode-pa.googleapis.com";
-
-interface StoredOAuthTokenFile {
-  token?: {
-    access_token?: string;
-    token_type?: string;
-    refresh_token?: string;
-    expiry?: string;
-    expires_in?: number;
-  };
-  auth_method?: string;
-  id_token_email?: string;
-}
-
-async function readAndEnsureFreshAccessToken(
-  homeDir: string,
-): Promise<{ accessToken: string | null; email: string | null; authError?: boolean }> {
-  const tokenPath = getTokenFilePath(homeDir);
-  let parsed: StoredOAuthTokenFile;
-  try {
-    const raw = await fs.readFile(tokenPath, "utf8");
-    parsed = JSON.parse(raw) as StoredOAuthTokenFile;
-  } catch {
-    return { accessToken: null, email: null, authError: true };
-  }
-
-  const email = typeof parsed.id_token_email === "string" ? parsed.id_token_email : null;
-  const tok = parsed.token;
-  if (!tok?.access_token && !tok?.refresh_token) {
-    return { accessToken: null, email, authError: true };
-  }
-
-  const expiryMs = tok.expiry ? Date.parse(tok.expiry) : 0;
-  const isExpiring = !tok.access_token || !expiryMs || expiryMs - Date.now() < 60_000;
-  if (!isExpiring && tok.access_token) {
-    return { accessToken: tok.access_token, email };
-  }
-
-  if (!tok.refresh_token) {
-    return { accessToken: null, email, authError: true };
-  }
-
-  try {
-    const resp = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: tok.refresh_token,
-        client_id: ANTIGRAVITY_OAUTH_CLIENT_ID,
-        client_secret: ANTIGRAVITY_OAUTH_CLIENT_SECRET,
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!resp.ok) {
-      const txt = await resp.text();
-      if (/invalid_grant|unauthorized|revoked/i.test(txt)) {
-        return { accessToken: null, email, authError: true };
-      }
-      return { accessToken: tok.access_token || null, email };
-    }
-    const refreshed = (await resp.json()) as {
-      access_token: string;
-      expires_in?: number;
-      token_type?: string;
-    };
-    const expiresIn = typeof refreshed.expires_in === "number" ? refreshed.expires_in : 3599;
-    const nextPayload: StoredOAuthTokenFile = {
-      ...parsed,
-      token: {
-        ...tok,
-        access_token: refreshed.access_token,
-        token_type: refreshed.token_type || tok.token_type || "Bearer",
-        expires_in: expiresIn,
-        expiry: new Date(Date.now() + expiresIn * 1000).toISOString(),
-      },
-    };
-    await fs.writeFile(tokenPath, JSON.stringify(nextPayload, null, 2), { mode: 0o600 }).catch(() => {});
-    return { accessToken: refreshed.access_token, email };
-  } catch {
-    return { accessToken: tok.access_token || null, email };
-  }
-}
-
-function normalizeWindowLabel(windowLabel: string): string {
-  return /five\s*hour/i.test(windowLabel)
-    ? "5h"
-    : /daily/i.test(windowLabel)
-      ? "Daily"
-      : /weekly/i.test(windowLabel)
-        ? "Weekly"
-        : /monthly/i.test(windowLabel)
-          ? "Monthly"
-          : windowLabel.replace(/\s*Limit\s*Remaining\s*/i, "").trim() || windowLabel;
-}
-
-async function fetchQuotaDirectHttp(
-  acc: PoolAccount,
-): Promise<{ quotas: PoolQuotaEntry[] | null; authError?: boolean }> {
-  const { accessToken, email, authError } = await readAndEnsureFreshAccessToken(acc.homeDir);
-  if (email) acc.email = email;
-  if (authError || !accessToken) {
-    return { quotas: null, authError: true };
-  }
-
-  const headers = {
-    Authorization: `Bearer ${accessToken}`,
-    "Content-Type": "application/json",
-    "User-Agent": "antigravity/1.5.23",
-  };
-
-  try {
-    let projectId = "aicode-consumers";
-    const lcaResp = await fetch(`${CLOUDCODE_DAILY_URL}/v1internal:loadCodeAssist`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (lcaResp.status === 401 || lcaResp.status === 403) {
-      return { quotas: null, authError: true };
-    }
-    if (lcaResp.ok) {
-      const lca = (await lcaResp.json()) as { cloudaicompanionProject?: string };
-      if (lca.cloudaicompanionProject) projectId = lca.cloudaicompanionProject;
-    }
-
-    type SummaryResp = {
-      groups?: Array<{
-        displayName?: string;
-        description?: string;
-        buckets?: Array<{
-          window?: string;
-          resetTime?: string;
-          remainingFraction?: number;
-        }>;
-      }>;
-    };
-    type AvailableModelsResp = {
-      models?: Record<
-        string,
-        {
-          displayName?: string;
-        }
-      >;
-    };
-    type QuotaBucketsResp = {
-      buckets?: Array<{
-        modelId?: string;
-        resetTime?: string;
-        remainingFraction?: number;
-      }>;
-    };
-
-    const [dailySummary, prodSummary, prodBuckets, availableModels] = await Promise.all([
-      fetch(`${CLOUDCODE_DAILY_URL}/v1internal:retrieveUserQuotaSummary`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ project: projectId }),
-        signal: AbortSignal.timeout(5_000),
-      })
-        .then((r) => (r.ok ? (r.json() as Promise<SummaryResp>) : null))
-        .catch(() => null),
-      fetch(`${CLOUDCODE_PROD_URL}/v1internal:retrieveUserQuotaSummary`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ project: "aicode-consumers" }),
-        signal: AbortSignal.timeout(5_000),
-      })
-        .then((r) => (r.ok ? (r.json() as Promise<SummaryResp>) : null))
-        .catch(() => null),
-      fetch(`${CLOUDCODE_PROD_URL}/v1internal:retrieveUserQuota`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ project: projectId }),
-        signal: AbortSignal.timeout(5_000),
-      })
-        .then((r) => (r.ok ? (r.json() as Promise<QuotaBucketsResp>) : null))
-        .catch(() => null),
-      fetch(`${CLOUDCODE_PROD_URL}/v1internal:fetchAvailableModels`, {
-        method: "POST",
-        headers,
-        body: "{}",
-        signal: AbortSignal.timeout(5_000),
-      })
-        .then((r) => (r.ok ? (r.json() as Promise<AvailableModelsResp>) : null))
-        .catch(() => null),
-    ]);
-
-    const availableDisplayNames = new Set(
-      Object.values(availableModels?.models ?? {})
-        .map((m) => m.displayName?.trim().toLowerCase())
-        .filter((n): n is string => Boolean(n)),
-    );
-
-    const entries: PoolQuotaEntry[] = [];
-    const seenGroups = new Set<string>();
-    const summaryGroups = [
-      ...(dailySummary?.groups ?? []),
-      ...(prodSummary?.groups ?? []),
-    ];
-
-    for (const grp of summaryGroups) {
-      const rawGroup = grp.displayName?.trim();
-      if (!rawGroup || !Array.isArray(grp.buckets)) continue;
-
-      // Dynamically filter out any quota group whose listed models are not in fetchAvailableModels
-      if (availableDisplayNames.size > 0 && grp.description) {
-        const descMatch = grp.description.match(/Models within this group:\s*(.+)$/i);
-        if (descMatch) {
-          const groupModels = descMatch[1]
-            .split(",")
-            .map((s) => s.trim().toLowerCase())
-            .filter(Boolean);
-          const hasAnyModel = groupModels.some((gm) =>
-            Array.from(availableDisplayNames).some(
-              (avail) => avail === gm || avail.startsWith(gm),
-            ),
-          );
-          if (groupModels.length > 0 && !hasAnyModel) continue;
-        }
-      }
-      for (const b of grp.buckets) {
-        if (typeof b.remainingFraction !== "number") continue;
-        const winLabel = normalizeWindowLabel(b.window || "Quota");
-        const key = `${rawGroup} (${winLabel})`;
-        if (seenGroups.has(key)) continue;
-        seenGroups.add(key);
-        const pct = Math.max(0, Math.min(100, Math.round(b.remainingFraction * 100)));
-        const rawReset = b.resetTime;
-        const resetAt =
-          rawReset && rawReset !== "1970-01-01T00:00:00Z" && /^\d{4}-\d{2}-\d{2}T/.test(rawReset)
-            ? rawReset
-            : null;
-        entries.push({
-          group: key,
-          models: [rawGroup],
-          remainingPercent: pct,
-          resetAt,
-        });
-      }
-    }
-
-    // Backfill Gemini Models if omitted by retrieveUserQuotaSummary (e.g. on Pro accounts)
-    // Do NOT backfill Claude and GPT models so Free accounts only show what they have access to.
-    const buckets = prodBuckets?.buckets ?? [];
-    const hasGemini = entries.some((e) => e.models.includes("Gemini Models"));
-    if (!hasGemini) {
-      const gemBuckets = buckets.filter(
-        (b) =>
-          typeof b.modelId === "string" &&
-          b.modelId.startsWith("gemini-") &&
-          typeof b.remainingFraction === "number",
-      );
-      if (gemBuckets.length > 0) {
-        const minFrac = Math.min(...gemBuckets.map((b) => b.remainingFraction as number));
-        const resetAt =
-          gemBuckets.map((b) => b.resetTime).find((r) => r && /^\d{4}-\d{2}-\d{2}T/.test(r)) ?? null;
-        entries.unshift({
-          group: "Gemini Models (5h)",
-          models: ["Gemini Models"],
-          remainingPercent: Math.max(0, Math.min(100, Math.round(minFrac * 100))),
-          resetAt,
-        });
-      }
-    }
-
-    return { quotas: entries.length > 0 ? entries : null };
-  } catch {
-    return { quotas: null };
-  }
-}
-
 async function refreshSingleAccount(acc: PoolAccount, activeAccountId: string): Promise<void> {
   acc.email = readTokenEmailSync(acc.homeDir) ?? acc.email ?? null;
-  const direct = await fetchQuotaDirectHttp(acc);
-  if (direct.authError) {
-    acc.status = "auth_required";
-    acc.lastQuotaCheck = new Date().toISOString();
-    return;
-  }
-  if (direct.quotas && direct.quotas.length > 0) {
-    // Preserve or fetch Gemini Models (Weekly) via `agy usage` if direct HTTP only had 5h
-    const hasGem5h = direct.quotas.some((q) => q.group === "Gemini Models (5h)");
-    const hasGemWeekly = direct.quotas.some((q) => q.group === "Gemini Models (Weekly)");
-    if (hasGem5h && !hasGemWeekly) {
-      const existingWeekly = acc.quotas.find((q) => q.group === "Gemini Models (Weekly)");
-      if (existingWeekly) {
-        direct.quotas.unshift(existingWeekly);
-      } else {
-        try {
-          const { stdout } = await pexecFile(AGY_BIN, ["usage"], {
-            env: { ...process.env, HOME: acc.homeDir, NO_BROWSER: "1" },
-            timeout: 15_000,
-          });
-          const cliWeekly = parseAgyQuotaOutput(stdout).find(
-            (q) => q.group === "Gemini Models (Weekly)",
-          );
-          if (cliWeekly) direct.quotas.unshift(cliWeekly);
-        } catch {
-          // Best-effort weekly enrichment
-        }
-      }
-    }
-    acc.quotas = direct.quotas;
-    if (acc.status === "auth_required") {
-      acc.status = acc.id === activeAccountId ? "active" : "standby";
-    }
-    acc.status = evaluateAccountEligibility(acc, acc.id === activeAccountId);
-    acc.lastQuotaCheck = new Date().toISOString();
-    return;
-  }
-
-  // Fallback to `agy usage` CLI if direct HTTP returned empty
   try {
     const { stdout, stderr } = await pexecFile(AGY_BIN, ["usage"], {
       env: { ...process.env, HOME: acc.homeDir, NO_BROWSER: "1" },
@@ -602,8 +292,8 @@ async function refreshSingleAccount(acc: PoolAccount, activeAccountId: string): 
 
 let refreshInFlight: Promise<PoolState> | null = null;
 
-export async function refreshQuotas(accountId?: string): Promise<PoolState> {
-  if (!accountId && refreshInFlight) {
+export async function refreshQuotas(accountId?: string, force = false): Promise<PoolState> {
+  if (!accountId && !force && refreshInFlight) {
     return refreshInFlight;
   }
   const run = (async () => {
@@ -847,13 +537,31 @@ export async function removeAccount(id: string): Promise<PoolState> {
   return state;
 }
 
-// Fast background quota sync every 30 seconds via direct CloudCode HTTP API
+// Adaptive background quota sync: 30s when UI is open or a run happened recently, 5m when idle
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
 export function startBackgroundQuotaSync(): void {
   if (refreshTimer) return;
   refreshTimer = setInterval(async () => {
     try {
-      await refreshQuotas();
+      const now = Date.now();
+      const uiActive = now - lastUiPollAt < 2 * 60 * 1000;
+      const state = await readState();
+      const runActive =
+        Boolean(state.lastRunAt) && now - Date.parse(state.lastRunAt as string) < 10 * 60 * 1000;
+
+      if (uiActive || runActive) {
+        await refreshQuotas();
+        return;
+      }
+
+      // Idle mode: refresh at most once every 5 minutes
+      const latestCheck = state.accounts.reduce((max, a) => {
+        const ts = a.lastQuotaCheck ? Date.parse(a.lastQuotaCheck) : 0;
+        return Math.max(max, Number.isFinite(ts) ? ts : 0);
+      }, 0);
+      if (!latestCheck || now - latestCheck >= 5 * 60 * 1000) {
+        await refreshQuotas();
+      }
     } catch {
       // Ignore background errors
     }
@@ -876,7 +584,10 @@ const plugin = definePlugin({
     ctx.data.register("getState", async () => getState());
     ctx.data.register("listModels", async () => listModels());
     ctx.actions.register("refreshQuotas", async (params) =>
-      refreshQuotas(typeof params?.accountId === "string" ? params.accountId : undefined),
+      refreshQuotas(
+        typeof params?.accountId === "string" ? params.accountId : undefined,
+        true,
+      ),
     );
     ctx.actions.register("updateAccountConfig", async (params) =>
       updateAccountConfig(String(params?.accountId ?? ""), params as Record<string, unknown>),
