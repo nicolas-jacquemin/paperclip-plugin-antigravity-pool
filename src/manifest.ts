@@ -13,6 +13,7 @@ export const manifest: PaperclipPluginManifestV1 = {
     "ui.sidebar.register",
     "ui.page.register",
     "ui.dashboardWidget.register",
+    "ui.detailTab.register",
     "jobs.schedule",
   ],
   entrypoints: {
@@ -39,6 +40,13 @@ export const manifest: PaperclipPluginManifestV1 = {
         id: "antigravity-pool-widget",
         displayName: "Antigravity Pool",
         exportName: "AntigravityPoolWidget",
+      },
+      {
+        type: "detailTab",
+        id: "antigravity-run-quotas",
+        displayName: "Antigravity Quotas",
+        exportName: "AntigravityRunPanel",
+        entityTypes: ["agent", "run", "issue"],
       },
     ],
   },

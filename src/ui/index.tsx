@@ -952,13 +952,249 @@ export function AntigravityQuotasPage() {
 
 export function AntigravityPoolWidget() {
   const { data: state } = usePluginData<PoolState>("getState");
+  const nav = useHostNavigation();
+  const ctx = useHostContext();
   if (!state) return null;
+
+  const href = ctx?.companyPrefix ? `/${ctx.companyPrefix}/antigravity-quotas` : "/antigravity-quotas";
+  const sorted = state.accounts.slice().sort((a, b) => a.priority - b.priority);
+
   return (
-    <MetricCard
-      label="Antigravity Pool"
-      value={state.paused ? "En pause" : state.activeAccountId}
-      unit={`${state.accounts.length} compte(s)`}
-    />
+    <div style={{ ...cardStyle, display: "grid", gap: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontWeight: 600, fontSize: 14 }}>Antigravity Quotas (5h)</span>
+          <StatusBadge
+            status={state.paused ? "warning" : "ok"}
+            label={state.paused ? "En pause" : "Actif"}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => nav.navigate(href)}
+          style={{ ...btnStyle, height: 26, fontSize: 12, padding: "0 8px" }}
+        >
+          Gérer →
+        </button>
+      </div>
+
+      <div style={{ display: "grid", gap: 10 }}>
+        {sorted.map((acc) => {
+          const badge = STATUS_MAP[acc.status] || STATUS_MAP.standby;
+          const groups = groupAccountQuotas(acc.quotas);
+          return (
+            <div
+              key={acc.id}
+              style={{
+                border: "1px solid var(--border, #e4e4e7)",
+                borderRadius: 6,
+                padding: "10px 12px",
+                background: "var(--background, #ffffff)",
+                display: "grid",
+                gap: 8,
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>{acc.label}</span>
+                  {acc.email && (
+                    <span
+                      style={{
+                        fontSize: 11,
+                        color: "var(--muted-foreground, #71717a)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {acc.email}
+                    </span>
+                  )}
+                </div>
+                <StatusBadge status={badge.status} label={badge.label} />
+              </div>
+
+              {groups.length === 0 ? (
+                <div style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
+                  Quotas 5h non chargés
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: 6 }}>
+                  {groups.map((grp) => {
+                    const pct5h = grp.fiveHour?.remainingPercent ?? 100;
+                    const thresh = acc.minQuotaByGroup?.[grp.name] ?? acc.minQuotaPercent;
+                    const reset5h = formatResetAt(grp.fiveHour?.resetAt ?? null);
+                    const barColor =
+                      pct5h <= thresh ? "#ef4444" : pct5h <= thresh + 15 ? "#f59e0b" : "#22c55e";
+                    return (
+                      <div key={grp.name} style={{ display: "grid", gap: 3 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
+                          <span style={{ fontWeight: 500 }}>{grp.name}</span>
+                          <span style={{ color: "var(--muted-foreground, #71717a)" }}>
+                            <strong style={{ color: "var(--foreground, #09090b)" }}>{pct5h}%</strong>
+                            {reset5h ? ` · ${reset5h}` : ""}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            position: "relative",
+                            height: 6,
+                            borderRadius: 999,
+                            background: "var(--muted, #e4e4e7)",
+                            overflow: "hidden",
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${pct5h}%`,
+                              height: "100%",
+                              borderRadius: 999,
+                              background: barColor,
+                            }}
+                          />
+                          <div
+                            style={{
+                              position: "absolute",
+                              left: `${thresh}%`,
+                              top: 0,
+                              bottom: 0,
+                              width: 2,
+                              background: "var(--foreground, #09090b)",
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function AntigravityRunPanel() {
+  const { data: remoteState, refresh } = usePluginData<PoolState>("getState");
+  const refreshQuotasAction = usePluginAction("refreshQuotas");
+  const [state, setState] = useState<PoolState | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (remoteState) setState(remoteState);
+  }, [remoteState]);
+
+  const handleRefresh = async () => {
+    setBusy(true);
+    try {
+      const updated = (await refreshQuotasAction({})) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+      else refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!state) {
+    return (
+      <div style={{ padding: 16, display: "flex", alignItems: "center", gap: 8 }}>
+        <Spinner />
+        <span style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
+          Chargement des quotas…
+        </span>
+      </div>
+    );
+  }
+
+  const activeAcc =
+    state.accounts.find((a) => a.id === (state.lastRun?.accountId || state.activeAccountId)) ??
+    state.accounts[0];
+  const badge = activeAcc ? STATUS_MAP[activeAcc.status] || STATUS_MAP.standby : STATUS_MAP.standby;
+  const groups = activeAcc ? groupAccountQuotas(activeAcc.quotas) : [];
+
+  return (
+    <div style={{ padding: 14, display: "grid", gap: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <div>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>Antigravity — Run en cours</div>
+          <div style={{ fontSize: 11, color: "var(--muted-foreground, #71717a)", marginTop: 2 }}>
+            {state.paused ? "Adaptateur en pause" : "Pool actif"}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleRefresh}
+          disabled={busy}
+          style={{ ...btnStyle, height: 28, fontSize: 12, padding: "0 10px" }}
+        >
+          {busy ? "…" : "↻ Refresh"}
+        </button>
+      </div>
+
+      {activeAcc && (
+        <div style={{ ...cardStyle, padding: 12, display: "grid", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>{activeAcc.label}</div>
+              <div style={{ fontSize: 11, color: "var(--muted-foreground, #71717a)" }}>
+                {activeAcc.email || activeAcc.id}
+              </div>
+            </div>
+            <StatusBadge status={badge.status} label={badge.label} />
+          </div>
+
+          {state.lastRun && (
+            <div
+              style={{
+                fontSize: 11,
+                color: "var(--muted-foreground, #71717a)",
+                borderTop: "1px solid var(--border, #e4e4e7)",
+                paddingTop: 8,
+                display: "grid",
+                gap: 2,
+              }}
+            >
+              <div>
+                Quota engagé :{" "}
+                <strong style={{ color: "var(--foreground, #09090b)" }}>
+                  {state.lastRun.group}
+                </strong>
+              </div>
+              {state.lastRun.model && (
+                <div>
+                  Modèle :{" "}
+                  <code style={{ fontSize: 11 }}>{state.lastRun.model}</code>
+                </div>
+              )}
+              <div>Dernier run : {formatResetAt(state.lastRun.startedAt)}</div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeAcc && groups.length > 0 && (
+        <div style={{ display: "grid", gap: 10 }}>
+          {groups.map((grp) => {
+            const thresh = activeAcc.minQuotaByGroup?.[grp.name] ?? activeAcc.minQuotaPercent;
+            const isEngaged = state.lastRun?.group === grp.name;
+            return (
+              <div
+                key={grp.name}
+                style={
+                  isEngaged
+                    ? { outline: "2px solid var(--primary, #18181b)", borderRadius: 8 }
+                    : undefined
+                }
+              >
+                <DualQuotaRing group={grp} threshold={thresh} />
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -966,4 +1202,5 @@ export default {
   AntigravitySidebarEntry,
   AntigravityQuotasPage,
   AntigravityPoolWidget,
+  AntigravityRunPanel,
 };

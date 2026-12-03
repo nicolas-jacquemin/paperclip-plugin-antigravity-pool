@@ -63,6 +63,12 @@ export interface PoolState {
   activeAccountId: string;
   accounts: PoolAccount[];
   lastRunAt?: string | null;
+  lastRun?: {
+    accountId: string;
+    group: string;
+    model: string | null;
+    startedAt: string;
+  } | null;
 }
 
 const POOL_DIR = process.env.ANTIGRAVITY_POOL_DIR || "/app/data/antigravity-accounts";
