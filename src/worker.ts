@@ -396,8 +396,15 @@ async function fetchQuotaDirectHttp(
         }>;
       }>;
     };
+    type QuotaBucketsResp = {
+      buckets?: Array<{
+        modelId?: string;
+        resetTime?: string;
+        remainingFraction?: number;
+      }>;
+    };
 
-    const [dailyRes, prodRes] = await Promise.all([
+    const [dailySummary, prodSummary, prodBuckets] = await Promise.all([
       fetch(`${CLOUDCODE_DAILY_URL}/v1internal:retrieveUserQuotaSummary`, {
         method: "POST",
         headers,
@@ -414,30 +421,87 @@ async function fetchQuotaDirectHttp(
       })
         .then((r) => (r.ok ? (r.json() as Promise<SummaryResp>) : null))
         .catch(() => null),
+      fetch(`${CLOUDCODE_PROD_URL}/v1internal:retrieveUserQuota`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: projectId }),
+        signal: AbortSignal.timeout(5_000),
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<QuotaBucketsResp>) : null))
+        .catch(() => null),
     ]);
 
-    const groups = dailyRes?.groups?.length ? dailyRes.groups : prodRes?.groups;
-    if (!groups || groups.length === 0) {
-      return { quotas: null };
-    }
-
     const entries: PoolQuotaEntry[] = [];
-    for (const grp of groups) {
+    const seenGroups = new Set<string>();
+    const summaryGroups = [
+      ...(dailySummary?.groups ?? []),
+      ...(prodSummary?.groups ?? []),
+    ];
+
+    for (const grp of summaryGroups) {
       const rawGroup = grp.displayName?.trim();
       if (!rawGroup || !Array.isArray(grp.buckets)) continue;
       for (const b of grp.buckets) {
         if (typeof b.remainingFraction !== "number") continue;
-        const pct = Math.max(0, Math.min(100, Math.round(b.remainingFraction * 100)));
         const winLabel = normalizeWindowLabel(b.window || "Quota");
+        const key = `${rawGroup} (${winLabel})`;
+        if (seenGroups.has(key)) continue;
+        seenGroups.add(key);
+        const pct = Math.max(0, Math.min(100, Math.round(b.remainingFraction * 100)));
         const rawReset = b.resetTime;
         const resetAt =
           rawReset && rawReset !== "1970-01-01T00:00:00Z" && /^\d{4}-\d{2}-\d{2}T/.test(rawReset)
             ? rawReset
             : null;
         entries.push({
-          group: `${rawGroup} (${winLabel})`,
+          group: key,
           models: [rawGroup],
           remainingPercent: pct,
+          resetAt,
+        });
+      }
+    }
+
+    // Backfill any model group omitted by retrieveUserQuotaSummary using retrieveUserQuota buckets
+    const buckets = prodBuckets?.buckets ?? [];
+    const hasGemini = entries.some((e) => e.models.includes("Gemini Models"));
+    if (!hasGemini) {
+      const gemBuckets = buckets.filter(
+        (b) =>
+          typeof b.modelId === "string" &&
+          b.modelId.startsWith("gemini-") &&
+          typeof b.remainingFraction === "number",
+      );
+      if (gemBuckets.length > 0) {
+        const minFrac = Math.min(...gemBuckets.map((b) => b.remainingFraction as number));
+        const resetAt =
+          gemBuckets.map((b) => b.resetTime).find((r) => r && /^\d{4}-\d{2}-\d{2}T/.test(r)) ?? null;
+        entries.unshift({
+          group: "Gemini Models (5h)",
+          models: ["Gemini Models"],
+          remainingPercent: Math.max(0, Math.min(100, Math.round(minFrac * 100))),
+          resetAt,
+        });
+      }
+    }
+
+    const hasClaude = entries.some((e) => e.models.includes("Claude and GPT models"));
+    if (!hasClaude) {
+      const claudeBuckets = buckets.filter(
+        (b) =>
+          typeof b.modelId === "string" &&
+          (b.modelId.startsWith("claude-") || b.modelId.startsWith("gpt-")) &&
+          typeof b.remainingFraction === "number",
+      );
+      if (claudeBuckets.length > 0) {
+        const minFrac = Math.min(...claudeBuckets.map((b) => b.remainingFraction as number));
+        const resetAt =
+          claudeBuckets.map((b) => b.resetTime).find((r) => r && /^\d{4}-\d{2}-\d{2}T/.test(r)) ??
+          null;
+        entries.push({
+          group: "Claude and GPT models (5h)",
+          models: ["Claude and GPT models"],
+          remainingPercent: Math.max(0, Math.min(100, Math.round(minFrac * 100))),
           resetAt,
         });
       }
