@@ -141,17 +141,17 @@ function DualQuotaRing({
   group: GroupedQuota;
   threshold: number;
 }) {
-  const size = 136;
+  const size = 152;
   const cx = size / 2;
   const cy = size / 2;
 
-  const rOuter = 56;
+  const rOuter = 64;
   const cOuter = 2 * Math.PI * rOuter;
   const pct5h = group.fiveHour?.remainingPercent ?? 100;
   const dashOuter = cOuter * (1 - pct5h / 100);
   const color5h = pct5h <= threshold ? "#ef4444" : pct5h <= threshold + 15 ? "#f59e0b" : "#22c55e";
 
-  const rInner = 42;
+  const rInner = 50;
   const cInner = 2 * Math.PI * rInner;
   const pctWeekly = group.weekly?.remainingPercent ?? 100;
   const dashInner = cInner * (1 - pctWeekly / 100);
@@ -240,7 +240,7 @@ function DualQuotaRing({
           />
         </svg>
 
-        {/* Center text: Weekly + 5h */}
+        {/* Center text: 5h + Weekly stacked cleanly inside inner ring */}
         <div
           style={{
             position: "absolute",
@@ -249,12 +249,14 @@ function DualQuotaRing({
             flexDirection: "column",
             alignItems: "center",
             justifyContent: "center",
-            lineHeight: 1.15,
+            gap: 2,
+            lineHeight: 1.1,
+            pointerEvents: "none",
           }}
         >
-          <span style={{ fontSize: 18, fontWeight: 700, color: color5h }}>{pct5h}%</span>
-          <span style={{ fontSize: 10, color: "var(--muted-foreground, #71717a)" }}>
-            5h · {pctWeekly}% hebdo
+          <span style={{ fontSize: 20, fontWeight: 700, color: color5h }}>{pct5h}%</span>
+          <span style={{ fontSize: 10, fontWeight: 500, color: colorWeekly }}>
+            {pctWeekly}% hebdo
           </span>
         </div>
       </div>
