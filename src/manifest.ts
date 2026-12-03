@@ -3,7 +3,7 @@ import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 export const manifest: PaperclipPluginManifestV1 = {
   id: "rigidd.antigravity-pool",
   apiVersion: 1,
-  version: "1.0.0",
+  version: "1.1.0",
   displayName: "Antigravity Quotas & Pool",
   description:
     "Multi-account quota monitoring, preventive threshold failover, and pause control for Antigravity CLI.",
@@ -14,12 +14,23 @@ export const manifest: PaperclipPluginManifestV1 = {
     "ui.page.register",
     "ui.dashboardWidget.register",
     "ui.detailTab.register",
+    "api.routes.register",
     "jobs.schedule",
   ],
   entrypoints: {
     worker: "./dist/worker.js",
     ui: "./dist/ui",
   },
+  apiRoutes: [
+    {
+      routeKey: "task-side-panel-availability",
+      method: "GET",
+      path: "/agents/:entityId/antigravity-availability",
+      auth: "board",
+      capability: "api.routes.register",
+      companyResolution: { from: "agent", param: "entityId" },
+    },
+  ],
   ui: {
     slots: [
       {
@@ -46,7 +57,17 @@ export const manifest: PaperclipPluginManifestV1 = {
         id: "antigravity-run-quotas",
         displayName: "Antigravity Quotas",
         exportName: "AntigravityRunPanel",
-        entityTypes: ["agent", "run", "issue"],
+        entityTypes: ["agent"],
+        taskSidePanel: {
+          availabilityPath: "/agents/:entityId/antigravity-availability",
+        },
+      },
+      {
+        type: "taskDetailView",
+        id: "antigravity-task-quotas",
+        displayName: "Antigravity Quotas",
+        exportName: "AntigravityRunPanel",
+        entityTypes: ["issue"],
       },
     ],
   },

@@ -572,6 +572,12 @@ const plugin = definePlugin({
     );
     startBackgroundQuotaSync();
   },
+  async onApiRequest(input) {
+    if (input.routeKey === "task-side-panel-availability") {
+      return { status: 200, body: { available: true } };
+    }
+    return { status: 404, body: { error: "Not found" } };
+  },
   async onHealth() {
     return { status: "ok" };
   },
