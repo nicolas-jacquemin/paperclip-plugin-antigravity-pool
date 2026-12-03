@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { definePlugin } from "@paperclipai/plugin-sdk";
+import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 
 const pexecFile = promisify(execFile);
 
@@ -297,7 +297,7 @@ export const rpcHandlers = {
   removeAccount,
 };
 
-export default definePlugin({
+const plugin = definePlugin({
   async setup(ctx) {
     ctx.data.register("getState", async () => getState());
     ctx.data.register("listModels", async () => listModels());
@@ -323,4 +323,10 @@ export default definePlugin({
     );
     startBackgroundQuotaSync();
   },
+  async onHealth() {
+    return { status: "ok" };
+  },
 });
+
+export default plugin;
+runWorker(plugin, import.meta.url);
