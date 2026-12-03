@@ -25,9 +25,9 @@ function formatResetAt(resetAt: string | null): string {
   if (!resetAt) return "";
   const d = new Date(resetAt);
   if (Number.isNaN(d.getTime())) return resetAt;
-  return d.toLocaleString("fr-FR", {
+  return d.toLocaleString("en-US", {
+    month: "short",
     day: "2-digit",
-    month: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -257,12 +257,12 @@ function DualQuotaRing({
         >
           <span style={{ fontSize: 20, fontWeight: 700, color: color5h }}>{pct5h}%</span>
           <span style={{ fontSize: 10, fontWeight: 500, color: colorWeekly }}>
-            {pctWeekly}% hebdo
+            {pctWeekly}% weekly
           </span>
         </div>
       </div>
 
-      {/* Resets & Seuil en dessous */}
+      {/* Resets & Threshold below */}
       <div
         style={{
           width: "100%",
@@ -278,7 +278,7 @@ function DualQuotaRing({
             <span
               style={{ width: 8, height: 8, borderRadius: "50%", background: color5h }}
             />
-            <span>Fenêtre 5h</span>
+            <span>5h window</span>
           </span>
           <span style={{ color: "var(--muted-foreground, #71717a)" }}>
             <strong style={{ color: "var(--foreground, #09090b)" }}>{pct5h}%</strong>
@@ -291,7 +291,7 @@ function DualQuotaRing({
             <span
               style={{ width: 8, height: 8, borderRadius: "50%", background: colorWeekly }}
             />
-            <span>Hebdo</span>
+            <span>Weekly</span>
           </span>
           <span style={{ color: "var(--muted-foreground, #71717a)" }}>
             <strong style={{ color: "var(--foreground, #09090b)" }}>{pctWeekly}%</strong>
@@ -308,7 +308,7 @@ function DualQuotaRing({
             marginTop: 2,
           }}
         >
-          <span>Seuil de bascule</span>
+          <span>Failover threshold</span>
           <strong style={{ color: "var(--foreground, #09090b)" }}>{threshold}%</strong>
         </div>
       </div>
@@ -462,7 +462,7 @@ export function AntigravityQuotasPage() {
     const updated = (await setPausedAction({ paused: nextPaused })) as PoolState | undefined;
     if (updated?.accounts) setState(updated);
     toast?.({
-      title: nextPaused ? "Adaptateur en pause" : "Adaptateur actif",
+      title: nextPaused ? "Adapter paused" : "Adapter active",
       tone: nextPaused ? "warn" : "success",
     });
   };
@@ -472,7 +472,7 @@ export function AntigravityQuotasPage() {
     const updated = (await setActiveAction({ accountId })) as PoolState | undefined;
     if (updated?.accounts) setState(updated);
     else refresh();
-    toast?.({ title: `Compte actif : ${accountId}`, tone: "success" });
+    toast?.({ title: `Active account: ${accountId}`, tone: "success" });
   };
 
   const commitThreshold = async (account: PoolAccount, value: number) => {
@@ -498,7 +498,7 @@ export function AntigravityQuotasPage() {
       })) as PoolState | undefined;
       if (updated?.accounts) setState(updated);
       toast?.({
-        title: `Seuil ${account.label} enregistré (${clamped}%)`,
+        title: `Saved threshold for ${account.label} (${clamped}%)`,
         tone: "success",
       });
     } finally {
@@ -521,7 +521,7 @@ export function AntigravityQuotasPage() {
       }
     } catch (err) {
       toast?.({
-        title: err instanceof Error ? err.message : "Erreur OAuth",
+        title: err instanceof Error ? err.message : "OAuth error",
         tone: "error",
       });
     }
@@ -538,7 +538,7 @@ export function AntigravityQuotasPage() {
       })) as PoolState | undefined;
       if (updated?.accounts) setState(updated);
       else refresh();
-      toast?.({ title: `Compte ${oauthModal.label} connecté`, tone: "success" });
+      toast?.({ title: `Account ${oauthModal.label} connected`, tone: "success" });
       setOauthModal(null);
     } catch (err) {
       setOauthModal((prev) =>
@@ -546,7 +546,7 @@ export function AntigravityQuotasPage() {
           ? {
               ...prev,
               submitting: false,
-              error: err instanceof Error ? err.message : "Échec de la validation du code",
+              error: err instanceof Error ? err.message : "Failed to validate code",
             }
           : prev,
       );
@@ -559,7 +559,7 @@ export function AntigravityQuotasPage() {
       | undefined;
     if (updated?.accounts) setState(updated);
     else refresh();
-    toast?.({ title: `${account.label} déconnecté`, tone: "warn" });
+    toast?.({ title: `${account.label} disconnected`, tone: "warn" });
   };
 
   const handleRemove = async (account: PoolAccount) => {
@@ -567,7 +567,7 @@ export function AntigravityQuotasPage() {
     if (updated?.accounts) setState(updated);
     else refresh();
     setConfirmDeleteId(null);
-    toast?.({ title: `${account.label} supprimé`, tone: "info" });
+    toast?.({ title: `${account.label} deleted`, tone: "info" });
   };
 
   const handleAddAccount = async (e: React.FormEvent) => {
@@ -597,7 +597,7 @@ export function AntigravityQuotasPage() {
       <div style={{ padding: 32, display: "flex", alignItems: "center", gap: 10 }}>
         <Spinner />
         <span style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
-          Chargement du pool Antigravity…
+          Loading Antigravity pool…
         </span>
       </div>
     );
@@ -605,7 +605,7 @@ export function AntigravityQuotasPage() {
 
   return (
     <div style={{ padding: "20px 24px", maxWidth: 1040, margin: "0 auto", display: "grid", gap: 20 }}>
-      {/* En-tête style Paperclip */}
+      {/* Header */}
       <div
         style={{
           display: "flex",
@@ -620,27 +620,27 @@ export function AntigravityQuotasPage() {
             Antigravity Quotas &amp; Pool
           </h1>
           <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
-            Gestion multi-comptes, bascule préventive sur seuil et suivi des fenêtres de quota.
+            Multi-account management, preventive threshold failover, and quota window monitoring.
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <button type="button" onClick={handleTogglePause} style={btnStyle}>
-            {state.paused ? "▶ Reprendre" : "⏸ Pause"}
+            {state.paused ? "▶ Resume" : "⏸ Pause"}
           </button>
           <button type="button" onClick={handleRefresh} disabled={busy} style={btnStyle}>
-            {busy ? "Actualisation…" : "↻ Refresh Quotas"}
+            {busy ? "Refreshing…" : "↻ Refresh Quotas"}
           </button>
           <button
             type="button"
             onClick={() => setShowAdd((v) => !v)}
             style={btnPrimaryStyle}
           >
-            + Ajouter un compte
+            + Add Account
           </button>
         </div>
       </div>
 
-      {/* Cartes KPI natives Paperclip */}
+      {/* KPI Cards */}
       <div
         style={{
           display: "grid",
@@ -648,16 +648,16 @@ export function AntigravityQuotasPage() {
           gap: 12,
         }}
       >
-        <MetricCard label="Compte actif" value={state.activeAccountId} />
-        <MetricCard label="État du pool" value={state.paused ? "En pause" : "Actif"} />
-        <MetricCard label="Comptes configurés" value={state.accounts.length} />
+        <MetricCard label="Active Account" value={state.activeAccountId} />
+        <MetricCard label="Pool Status" value={state.paused ? "Paused" : "Active"} />
+        <MetricCard label="Configured Accounts" value={state.accounts.length} />
         <MetricCard
-          label="Modèles détectés"
+          label="Discovered Models"
           value={models && models.length > 0 ? models.length : "—"}
         />
       </div>
 
-      {/* Alerte credentials expirés / manquants */}
+      {/* Expired / missing credentials alert */}
       {state.accounts.some((a) => a.status === "auth_required") && (
         <div
           style={{
@@ -672,8 +672,8 @@ export function AntigravityQuotasPage() {
           }}
         >
           <span>
-            <strong>Authentification requise :</strong> certains comptes ont des credentials expirés
-            ou absents.
+            <strong>Authentication required:</strong> one or more accounts have missing or expired
+            credentials.
           </span>
           <div style={{ display: "flex", gap: 8 }}>
             {state.accounts
@@ -685,14 +685,14 @@ export function AntigravityQuotasPage() {
                   onClick={() => void handleStartOAuth(a.id, a.label)}
                   style={btnPrimaryStyle}
                 >
-                  Reconnecter {a.label}
+                  Reconnect {a.label}
                 </button>
               ))}
           </div>
         </div>
       )}
 
-      {/* Modale OAuth2 PKCE intégrée */}
+      {/* Integrated OAuth2 PKCE Modal */}
       {oauthModal && (
         <div
           style={{
@@ -704,17 +704,17 @@ export function AntigravityQuotasPage() {
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <strong style={{ fontSize: 15 }}>
-              Connexion Google OAuth — {oauthModal.label}
+              Google OAuth Sign-In — {oauthModal.label}
             </strong>
             <button type="button" onClick={() => setOauthModal(null)} style={btnStyle}>
-              Fermer
+              Close
             </button>
           </div>
           <div style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
-            1. Cliquez sur le bouton ci-dessous pour vous connecter à Google.
+            1. Click the button below to sign in with Google.
             <br />
-            2. Copiez le code affiché sur <code>antigravity.google/oauth-callback</code> et collez-le
-            ici.
+            2. Copy the authorization code shown on <code>antigravity.google/oauth-callback</code>{" "}
+            and paste it below.
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <a
@@ -723,7 +723,7 @@ export function AntigravityQuotasPage() {
               rel="noreferrer"
               style={{ ...btnPrimaryStyle, textDecoration: "none" }}
             >
-              Ouvrir Google Login ↗
+              Open Google Login ↗
             </a>
           </div>
           <form onSubmit={handleSubmitOAuth} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -733,7 +733,7 @@ export function AntigravityQuotasPage() {
               onChange={(e) =>
                 setOauthModal((prev) => (prev ? { ...prev, code: e.target.value } : prev))
               }
-              placeholder="Collez le code d'autorisation Google (ou l'URL complète)"
+              placeholder="Paste the Google authorization code (or full callback URL)"
               required
             />
             <button
@@ -741,7 +741,7 @@ export function AntigravityQuotasPage() {
               disabled={oauthModal.submitting}
               style={btnPrimaryStyle}
             >
-              {oauthModal.submitting ? "Validation…" : "Valider le code"}
+              {oauthModal.submitting ? "Validating…" : "Submit Code"}
             </button>
           </form>
           {oauthModal.error && (
@@ -767,22 +767,22 @@ export function AntigravityQuotasPage() {
               style={inputStyle}
               value={newId}
               onChange={(e) => setNewId(e.target.value)}
-              placeholder="student-pro"
+              placeholder="backup-pro"
               required
             />
           </div>
           <div style={{ display: "grid", gap: 4 }}>
-            <label style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>Nom</label>
+            <label style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>Name</label>
             <input
               style={inputStyle}
               value={newLabel}
               onChange={(e) => setNewLabel(e.target.value)}
-              placeholder="Compte Secondaire"
+              placeholder="Secondary Account"
             />
           </div>
           <div style={{ display: "grid", gap: 4 }}>
             <label style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-              Seuil min (%)
+              Min threshold (%)
             </label>
             <input
               style={{ ...inputStyle, width: 84 }}
@@ -794,7 +794,7 @@ export function AntigravityQuotasPage() {
             />
           </div>
           <button type="submit" style={btnPrimaryStyle}>
-            Créer
+            Create
           </button>
         </form>
       )}
@@ -829,7 +829,7 @@ export function AntigravityQuotasPage() {
                       </span>
                     )}
                     <span style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-                      ({acc.id} &middot; priorité {acc.priority})
+                      ({acc.id} &middot; priority {acc.priority})
                     </span>
                     <StatusBadge status={badge.status} label={badge.label} />
                   </div>
@@ -840,7 +840,7 @@ export function AntigravityQuotasPage() {
                         onClick={() => handleActivate(acc.id)}
                         style={btnStyle}
                       >
-                        Activer
+                        Set Active
                       </button>
                     )}
                     <button
@@ -848,7 +848,7 @@ export function AntigravityQuotasPage() {
                       onClick={() => void handleStartOAuth(acc.id, acc.label)}
                       style={acc.status === "auth_required" ? btnPrimaryStyle : btnStyle}
                     >
-                      {acc.status === "auth_required" ? "Connecter" : "Reconnecter"}
+                      {acc.status === "auth_required" ? "Connect" : "Reconnect"}
                     </button>
                     {acc.status !== "auth_required" && (
                       <button
@@ -856,7 +856,7 @@ export function AntigravityQuotasPage() {
                         onClick={() => void handleDisconnect(acc)}
                         style={btnStyle}
                       >
-                        Déconnecter
+                        Disconnect
                       </button>
                     )}
                     {confirmDeleteId === acc.id ? (
@@ -866,14 +866,14 @@ export function AntigravityQuotasPage() {
                           onClick={() => void handleRemove(acc)}
                           style={{ ...btnStyle, borderColor: "#ef4444", color: "#ef4444" }}
                         >
-                          Confirmer
+                          Confirm
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
                           style={btnStyle}
                         >
-                          Annuler
+                          Cancel
                         </button>
                       </>
                     ) : (
@@ -882,13 +882,13 @@ export function AntigravityQuotasPage() {
                         onClick={() => setConfirmDeleteId(acc.id)}
                         style={{ ...btnStyle, color: "#ef4444" }}
                       >
-                        Supprimer
+                        Delete
                       </button>
                     )}
                   </div>
                 </div>
 
-                {/* Contrôle fluide du seuil minimum (slider stylisé Paperclip) */}
+                {/* Threshold slider */}
                 <div
                   style={{
                     display: "flex",
@@ -900,7 +900,7 @@ export function AntigravityQuotasPage() {
                   }}
                 >
                   <span style={{ color: "var(--muted-foreground, #71717a)", whiteSpace: "nowrap" }}>
-                    Seuil min. de bascule :
+                    Min failover threshold:
                   </span>
                   <StyledSlider
                     value={currentThresh}
@@ -929,14 +929,14 @@ export function AntigravityQuotasPage() {
                     style={{ ...inputStyle, width: 64, textAlign: "right" }}
                   />
                   <span style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-                    %{savingId === acc.id ? " (enregistrement…)" : ""}
+                    %{savingId === acc.id ? " (saving…)" : ""}
                   </span>
                 </div>
 
-                {/* Jauges circulaires concentriques (5h autour, Weekly au centre) */}
+                {/* Concentric circular quota rings */}
                 {acc.quotas.length === 0 ? (
                   <div style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
-                    Aucun quota chargé — cliquez sur <strong>Refresh Quotas</strong>.
+                    No quotas loaded — click <strong>Refresh Quotas</strong>.
                   </div>
                 ) : (
                   <div
@@ -976,7 +976,7 @@ export function AntigravityPoolWidget() {
           <span style={{ fontWeight: 600, fontSize: 14 }}>Antigravity Quotas (5h)</span>
           <StatusBadge
             status={state.paused ? "warning" : "ok"}
-            label={state.paused ? "En pause" : "Actif"}
+            label={state.paused ? "Paused" : "Active"}
           />
         </div>
         <button
@@ -984,7 +984,7 @@ export function AntigravityPoolWidget() {
           onClick={() => nav.navigate(href)}
           style={{ ...btnStyle, height: 26, fontSize: 12, padding: "0 8px" }}
         >
-          Gérer →
+          Manage →
         </button>
       </div>
 
@@ -1026,7 +1026,7 @@ export function AntigravityPoolWidget() {
 
               {groups.length === 0 ? (
                 <div style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-                  Quotas 5h non chargés
+                  5h quotas not loaded yet
                 </div>
               ) : (
                 <div style={{ display: "grid", gap: 6 }}>
@@ -1112,7 +1112,7 @@ export function AntigravityRunPanel() {
       <div style={{ padding: 16, display: "flex", alignItems: "center", gap: 8 }}>
         <Spinner />
         <span style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-          Chargement des quotas…
+          Loading quotas…
         </span>
       </div>
     );
@@ -1128,9 +1128,9 @@ export function AntigravityRunPanel() {
     <div style={{ padding: 14, display: "grid", gap: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
         <div>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>Antigravity — Run en cours</div>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>Antigravity — Current Run</div>
           <div style={{ fontSize: 11, color: "var(--muted-foreground, #71717a)", marginTop: 2 }}>
-            {state.paused ? "Adaptateur en pause" : "Pool actif"}
+            {state.paused ? "Adapter paused" : "Pool active"}
           </div>
         </div>
         <button
@@ -1167,18 +1167,18 @@ export function AntigravityRunPanel() {
               }}
             >
               <div>
-                Quota engagé :{" "}
+                Engaged quota:{" "}
                 <strong style={{ color: "var(--foreground, #09090b)" }}>
                   {state.lastRun.group}
                 </strong>
               </div>
               {state.lastRun.model && (
                 <div>
-                  Modèle :{" "}
+                  Model:{" "}
                   <code style={{ fontSize: 11 }}>{state.lastRun.model}</code>
                 </div>
               )}
-              <div>Dernier run : {formatResetAt(state.lastRun.startedAt)}</div>
+              <div>Last run: {formatResetAt(state.lastRun.startedAt)}</div>
             </div>
           )}
         </div>

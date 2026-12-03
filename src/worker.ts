@@ -101,7 +101,7 @@ async function readState(): Promise<PoolState> {
       accounts: [
         {
           id: "default",
-          label: "Compte Principal",
+          label: "Primary Account",
           priority: 1,
           homeDir: path.join(POOL_DIR, "default"),
           minQuotaPercent: 15,
@@ -394,7 +394,7 @@ export async function submitOAuthCode(accountId: string, rawInput: string): Prom
   const session = pendingOAuth.get(accountId);
   if (!session || Date.now() - session.createdAt > 10 * 60 * 1000) {
     pendingOAuth.delete(accountId);
-    throw new Error("Session OAuth expirée. Relancez la connexion.");
+    throw new Error("OAuth session expired. Please restart sign-in.");
   }
 
   let code = rawInput.trim();
@@ -407,7 +407,7 @@ export async function submitOAuthCode(accountId: string, rawInput: string): Prom
       if (m) code = decodeURIComponent(m[1]);
     }
   }
-  if (!code) throw new Error("Code d'autorisation vide.");
+  if (!code) throw new Error("Authorization code is empty.");
 
   const state = await readState();
   const acc = state.accounts.find((a) => a.id === accountId);
@@ -428,7 +428,7 @@ export async function submitOAuthCode(accountId: string, rawInput: string): Prom
 
   if (!resp.ok) {
     const errText = await resp.text();
-    throw new Error(`Échec de l'échange OAuth (${resp.status}): ${errText}`);
+    throw new Error(`OAuth token exchange failed (${resp.status}): ${errText}`);
   }
 
   const data = (await resp.json()) as {
