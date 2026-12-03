@@ -4,6 +4,9 @@
   "license": "MIT",
   "type": "module",
   "main": "./dist/worker.js",
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js"
+  },
   "exports": {
     ".": "./dist/worker.js",
     "./manifest": "./dist/manifest.js",

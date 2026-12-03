@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { definePlugin } from "@paperclipai/plugin-sdk";
 
 const pexecFile = promisify(execFile);
 
@@ -296,4 +297,30 @@ export const rpcHandlers = {
   removeAccount,
 };
 
-export default rpcHandlers;
+export default definePlugin({
+  async setup(ctx) {
+    ctx.data.register("getState", async () => getState());
+    ctx.data.register("listModels", async () => listModels());
+    ctx.actions.register("refreshQuotas", async (params) =>
+      refreshQuotas(typeof params?.accountId === "string" ? params.accountId : undefined),
+    );
+    ctx.actions.register("updateAccountConfig", async (params) =>
+      updateAccountConfig(String(params?.accountId ?? ""), params as Record<string, unknown>),
+    );
+    ctx.actions.register("setActiveAccount", async (params) =>
+      setActiveAccount(String(params?.accountId ?? "")),
+    );
+    ctx.actions.register("setPaused", async (params) => setPaused(Boolean(params?.paused)));
+    ctx.actions.register("addAccount", async (params) =>
+      addAccount(
+        String(params?.id ?? ""),
+        String(params?.label ?? ""),
+        typeof params?.minQuotaPercent === "number" ? params.minQuotaPercent : 15,
+      ),
+    );
+    ctx.actions.register("removeAccount", async (params) =>
+      removeAccount(String(params?.id ?? "")),
+    );
+    startBackgroundQuotaSync();
+  },
+});
