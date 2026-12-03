@@ -25,8 +25,7 @@ export const manifest: PaperclipPluginManifestV1 = {
         type: "sidebar",
         id: "antigravity-quotas-nav",
         displayName: "Antigravity Quotas",
-        exportName: "AntigravityQuotasPage",
-        routePath: "antigravity-quotas",
+        exportName: "AntigravitySidebarEntry",
       },
       {
         type: "page",

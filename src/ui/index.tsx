@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
+import {
+  usePluginData,
+  usePluginAction,
+  useHostNavigation,
+  useHostContext,
+} from "@paperclipai/plugin-sdk/ui";
 import type { PoolAccount, PoolState } from "../worker.js";
-
-interface RpcClient {
-  call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
-}
 
 const STATUS_BADGE_STYLES: Record<string, { bg: string; fg: string; label: string }> = {
   active: { bg: "#dcfce7", fg: "#166534", label: "Active" },
@@ -15,48 +17,71 @@ const STATUS_BADGE_STYLES: Record<string, { bg: string; fg: string; label: strin
 
 const MODEL_GROUPS = ["Pro/Hydrogen", "Flash", "Claude"];
 
-export function AntigravityQuotasPage({ rpc }: { rpc: RpcClient }) {
-  const [state, setState] = useState<PoolState | null>(null);
-  const [models, setModels] = useState<Array<{ id: string; label: string }>>([]);
-  const [loading, setLoading] = useState(false);
+export function AntigravitySidebarEntry() {
+  const nav = useHostNavigation();
+  const ctx = useHostContext();
+  const href = ctx?.companyPrefix ? `/${ctx.companyPrefix}/antigravity-quotas` : "/antigravity-quotas";
+
+  return (
+    <button
+      type="button"
+      onClick={() => nav.navigate(href)}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+        width: "100%",
+        padding: "6px 10px",
+        borderRadius: 6,
+        border: "none",
+        background: "transparent",
+        cursor: "pointer",
+        fontSize: 13,
+        textAlign: "left",
+        color: "inherit",
+      }}
+    >
+      <span>⚡</span>
+      <span>Antigravity Quotas</span>
+    </button>
+  );
+}
+
+export function AntigravityQuotasPage() {
+  const { data: state, loading: initialLoading, refresh } = usePluginData<PoolState>("getState");
+  const { data: models } = usePluginData<Array<{ id: string; label: string }>>("listModels");
+  const refreshQuotasAction = usePluginAction("refreshQuotas");
+  const setPausedAction = usePluginAction("setPaused");
+  const setActiveAction = usePluginAction("setActiveAccount");
+  const updateConfigAction = usePluginAction("updateAccountConfig");
+  const addAccountAction = usePluginAction("addAccount");
+
+  const [busy, setBusy] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [newId, setNewId] = useState("");
   const [newLabel, setNewLabel] = useState("");
   const [newMinQuota, setNewMinQuota] = useState(15);
   const [loginCmd, setLoginCmd] = useState<string | null>(null);
 
-  const loadState = async () => {
-    const [res, discovered] = await Promise.all([
-      rpc.call<PoolState>("getState"),
-      rpc.call<Array<{ id: string; label: string }>>("listModels").catch(() => []),
-    ]);
-    setState(res);
-    setModels(discovered);
-  };
-
-  useEffect(() => {
-    void loadState();
-  }, []);
-
   const handleRefresh = async () => {
-    setLoading(true);
+    setBusy(true);
     try {
-      const res = await rpc.call<PoolState>("refreshQuotas");
-      setState(res);
+      await refreshQuotasAction({});
+      refresh();
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
   const handleTogglePause = async () => {
     if (!state) return;
-    const res = await rpc.call<PoolState>("setPaused", !state.paused);
-    setState(res);
+    await setPausedAction({ paused: !state.paused });
+    refresh();
   };
 
   const handleActivate = async (accountId: string) => {
-    const res = await rpc.call<PoolState>("setActiveAccount", accountId);
-    setState(res);
+    await setActiveAction({ accountId });
+    refresh();
   };
 
   const handleUpdateThreshold = async (
@@ -64,29 +89,29 @@ export function AntigravityQuotasPage({ rpc }: { rpc: RpcClient }) {
     minQuotaPercent: number,
     minQuotaByGroup?: Record<string, number>,
   ) => {
-    const res = await rpc.call<PoolState>("updateAccountConfig", account.id, {
+    await updateConfigAction({
+      accountId: account.id,
       minQuotaPercent,
       minQuotaByGroup,
     });
-    setState(res);
+    refresh();
   };
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await rpc.call<{ state: PoolState; loginCommand: string }>(
-      "addAccount",
-      newId,
-      newLabel,
-      newMinQuota,
-    );
-    setState(res.state);
-    setLoginCmd(res.loginCommand);
+    const res = (await addAccountAction({
+      id: newId,
+      label: newLabel,
+      minQuotaPercent: newMinQuota,
+    })) as { loginCommand?: string } | undefined;
+    if (res?.loginCommand) setLoginCmd(res.loginCommand);
     setNewId("");
     setNewLabel("");
     setShowAdd(false);
+    refresh();
   };
 
-  if (!state) {
+  if (initialLoading || !state) {
     return <div style={{ padding: 24 }}>Chargement du pool Antigravity...</div>;
   }
 
@@ -112,6 +137,7 @@ export function AntigravityQuotasPage({ rpc }: { rpc: RpcClient }) {
             <strong style={{ color: state.paused ? "#dc2626" : "#16a34a" }}>
               {state.paused ? "EN PAUSE" : "ACTIF"}
             </strong>
+            {models && models.length > 0 ? ` • ${models.length} modèles détectés` : ""}
           </div>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -120,10 +146,10 @@ export function AntigravityQuotasPage({ rpc }: { rpc: RpcClient }) {
           </button>
           <button
             onClick={handleRefresh}
-            disabled={loading}
+            disabled={busy}
             style={{ padding: "8px 14px", borderRadius: 8 }}
           >
-            {loading ? "Actualisation..." : "Refresh Quotas"}
+            {busy ? "Actualisation..." : "Refresh Quotas"}
           </button>
           <button
             onClick={() => setShowAdd(!showAdd)}
@@ -326,12 +352,8 @@ export function AntigravityQuotasPage({ rpc }: { rpc: RpcClient }) {
   );
 }
 
-export function AntigravityPoolWidget({ rpc }: { rpc: RpcClient }) {
-  const [state, setState] = useState<PoolState | null>(null);
-  useEffect(() => {
-    void rpc.call<PoolState>("getState").then(setState);
-  }, []);
-
+export function AntigravityPoolWidget() {
+  const { data: state } = usePluginData<PoolState>("getState");
   if (!state) return null;
   return (
     <div style={{ padding: 12, borderRadius: 8, border: "1px solid #e5e7eb" }}>
@@ -344,4 +366,8 @@ export function AntigravityPoolWidget({ rpc }: { rpc: RpcClient }) {
   );
 }
 
-export default { AntigravityQuotasPage, AntigravityPoolWidget };
+export default {
+  AntigravitySidebarEntry,
+  AntigravityQuotasPage,
+  AntigravityPoolWidget,
+};
