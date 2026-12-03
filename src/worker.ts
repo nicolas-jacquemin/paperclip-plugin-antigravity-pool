@@ -389,12 +389,21 @@ async function fetchQuotaDirectHttp(
     type SummaryResp = {
       groups?: Array<{
         displayName?: string;
+        description?: string;
         buckets?: Array<{
           window?: string;
           resetTime?: string;
           remainingFraction?: number;
         }>;
       }>;
+    };
+    type AvailableModelsResp = {
+      models?: Record<
+        string,
+        {
+          displayName?: string;
+        }
+      >;
     };
     type QuotaBucketsResp = {
       buckets?: Array<{
@@ -404,7 +413,7 @@ async function fetchQuotaDirectHttp(
       }>;
     };
 
-    const [dailySummary, prodSummary, prodBuckets] = await Promise.all([
+    const [dailySummary, prodSummary, prodBuckets, availableModels] = await Promise.all([
       fetch(`${CLOUDCODE_DAILY_URL}/v1internal:retrieveUserQuotaSummary`, {
         method: "POST",
         headers,
@@ -429,7 +438,21 @@ async function fetchQuotaDirectHttp(
       })
         .then((r) => (r.ok ? (r.json() as Promise<QuotaBucketsResp>) : null))
         .catch(() => null),
+      fetch(`${CLOUDCODE_PROD_URL}/v1internal:fetchAvailableModels`, {
+        method: "POST",
+        headers,
+        body: "{}",
+        signal: AbortSignal.timeout(5_000),
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<AvailableModelsResp>) : null))
+        .catch(() => null),
     ]);
+
+    const availableDisplayNames = new Set(
+      Object.values(availableModels?.models ?? {})
+        .map((m) => m.displayName?.trim().toLowerCase())
+        .filter((n): n is string => Boolean(n)),
+    );
 
     const entries: PoolQuotaEntry[] = [];
     const seenGroups = new Set<string>();
@@ -441,6 +464,23 @@ async function fetchQuotaDirectHttp(
     for (const grp of summaryGroups) {
       const rawGroup = grp.displayName?.trim();
       if (!rawGroup || !Array.isArray(grp.buckets)) continue;
+
+      // Dynamically filter out any quota group whose listed models are not in fetchAvailableModels
+      if (availableDisplayNames.size > 0 && grp.description) {
+        const descMatch = grp.description.match(/Models within this group:\s*(.+)$/i);
+        if (descMatch) {
+          const groupModels = descMatch[1]
+            .split(",")
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean);
+          const hasAnyModel = groupModels.some((gm) =>
+            Array.from(availableDisplayNames).some(
+              (avail) => avail === gm || avail.startsWith(gm),
+            ),
+          );
+          if (groupModels.length > 0 && !hasAnyModel) continue;
+        }
+      }
       for (const b of grp.buckets) {
         if (typeof b.remainingFraction !== "number") continue;
         const winLabel = normalizeWindowLabel(b.window || "Quota");
