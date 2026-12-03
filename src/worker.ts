@@ -462,7 +462,8 @@ async function fetchQuotaDirectHttp(
       }
     }
 
-    // Backfill any model group omitted by retrieveUserQuotaSummary using retrieveUserQuota buckets
+    // Backfill Gemini Models if omitted by retrieveUserQuotaSummary (e.g. on Pro accounts)
+    // Do NOT backfill Claude and GPT models so Free accounts only show what they have access to.
     const buckets = prodBuckets?.buckets ?? [];
     const hasGemini = entries.some((e) => e.models.includes("Gemini Models"));
     if (!hasGemini) {
@@ -485,28 +486,6 @@ async function fetchQuotaDirectHttp(
       }
     }
 
-    const hasClaude = entries.some((e) => e.models.includes("Claude and GPT models"));
-    if (!hasClaude) {
-      const claudeBuckets = buckets.filter(
-        (b) =>
-          typeof b.modelId === "string" &&
-          (b.modelId.startsWith("claude-") || b.modelId.startsWith("gpt-")) &&
-          typeof b.remainingFraction === "number",
-      );
-      if (claudeBuckets.length > 0) {
-        const minFrac = Math.min(...claudeBuckets.map((b) => b.remainingFraction as number));
-        const resetAt =
-          claudeBuckets.map((b) => b.resetTime).find((r) => r && /^\d{4}-\d{2}-\d{2}T/.test(r)) ??
-          null;
-        entries.push({
-          group: "Claude and GPT models (5h)",
-          models: ["Claude and GPT models"],
-          remainingPercent: Math.max(0, Math.min(100, Math.round(minFrac * 100))),
-          resetAt,
-        });
-      }
-    }
-
     return { quotas: entries.length > 0 ? entries : null };
   } catch {
     return { quotas: null };
@@ -522,6 +501,28 @@ async function refreshSingleAccount(acc: PoolAccount, activeAccountId: string): 
     return;
   }
   if (direct.quotas && direct.quotas.length > 0) {
+    // Preserve or fetch Gemini Models (Weekly) via `agy usage` if direct HTTP only had 5h
+    const hasGem5h = direct.quotas.some((q) => q.group === "Gemini Models (5h)");
+    const hasGemWeekly = direct.quotas.some((q) => q.group === "Gemini Models (Weekly)");
+    if (hasGem5h && !hasGemWeekly) {
+      const existingWeekly = acc.quotas.find((q) => q.group === "Gemini Models (Weekly)");
+      if (existingWeekly) {
+        direct.quotas.unshift(existingWeekly);
+      } else {
+        try {
+          const { stdout } = await pexecFile(AGY_BIN, ["usage"], {
+            env: { ...process.env, HOME: acc.homeDir, NO_BROWSER: "1" },
+            timeout: 15_000,
+          });
+          const cliWeekly = parseAgyQuotaOutput(stdout).find(
+            (q) => q.group === "Gemini Models (Weekly)",
+          );
+          if (cliWeekly) direct.quotas.unshift(cliWeekly);
+        } catch {
+          // Best-effort weekly enrichment
+        }
+      }
+    }
     acc.quotas = direct.quotas;
     if (acc.status === "auth_required") {
       acc.status = acc.id === activeAccountId ? "active" : "standby";
