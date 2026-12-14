@@ -21,7 +21,7 @@ function formatResetAt(resetAt) {
         minute: "2-digit",
     });
 }
-function getOAuthErrorMessage(error) {
+function getErrorMessage(error, fallback) {
     if (error instanceof Error)
         return error.message;
     if (typeof error === "string")
@@ -33,7 +33,7 @@ function getOAuthErrorMessage(error) {
                 return details[key];
         }
     }
-    return "OAuth action failed without a diagnostic message; check the worker logs.";
+    return fallback;
 }
 function StyledSlider({ value, min = 0, max = 95, onChange, onCommit, }) {
     const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
@@ -300,14 +300,18 @@ function CompanyQuotasPage({ companyId }) {
         setBusy(true);
         try {
             const updated = (await refreshQuotasAction({ companyId }));
-            if (updated?.accounts)
+            if (updated?.accounts) {
                 setState(updated);
+                if (updated.quotaRefreshErrors?.length) {
+                    toast?.({ title: updated.quotaRefreshErrors.join("; "), tone: "error" });
+                }
+            }
             else
                 refresh();
         }
         catch (error) {
             toast?.({
-                title: error instanceof Error ? error.message : "Quota refresh failed",
+                title: error instanceof Error ? error.message : String(error),
                 tone: "error",
             });
         }
@@ -458,7 +462,7 @@ function CompanyQuotasPage({ companyId }) {
             setOauthModal(null);
         }
         catch (error) {
-            const message = getOAuthErrorMessage(error);
+            const message = getErrorMessage(error, "OAuth action failed without a diagnostic message; check the worker logs.");
             if (message.startsWith("OAuth credentials were saved")) {
                 setOauthModal(null);
                 refresh();
@@ -728,14 +732,18 @@ function CompanyRunPanel({ companyId }) {
         setBusy(true);
         try {
             const updated = (await refreshQuotasAction({ companyId }));
-            if (updated?.accounts)
+            if (updated?.accounts) {
                 setState(updated);
+                if (updated.quotaRefreshErrors?.length) {
+                    toast?.({ title: updated.quotaRefreshErrors.join("; "), tone: "error" });
+                }
+            }
             else
                 refresh();
         }
         catch (error) {
             toast?.({
-                title: error instanceof Error ? error.message : "Quota refresh failed",
+                title: error instanceof Error ? error.message : String(error),
                 tone: "error",
             });
         }

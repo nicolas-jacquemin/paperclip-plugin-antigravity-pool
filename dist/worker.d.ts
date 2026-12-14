@@ -23,6 +23,7 @@ export interface PoolState {
     paused: boolean;
     activeAccountId: string | null;
     accounts: PoolAccount[];
+    quotaRefreshErrors?: string[];
     lastRunAt?: string | null;
     lastRun?: {
         accountId: string;

@@ -33,7 +33,7 @@ function formatResetAt(resetAt: string | null): string {
   });
 }
 
-function getOAuthErrorMessage(error: unknown): string {
+function getErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
   if (error && typeof error === "object") {
@@ -42,7 +42,7 @@ function getOAuthErrorMessage(error: unknown): string {
       if (typeof details[key] === "string") return details[key];
     }
   }
-  return "OAuth action failed without a diagnostic message; check the worker logs.";
+  return fallback;
 }
 
 function StyledSlider({
@@ -519,11 +519,16 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
     setBusy(true);
     try {
       const updated = (await refreshQuotasAction({ companyId })) as PoolState | undefined;
-      if (updated?.accounts) setState(updated);
+      if (updated?.accounts) {
+        setState(updated);
+        if (updated.quotaRefreshErrors?.length) {
+          toast?.({ title: updated.quotaRefreshErrors.join("; "), tone: "error" });
+        }
+      }
       else refresh();
     } catch (error) {
       toast?.({
-        title: error instanceof Error ? error.message : "Quota refresh failed",
+        title: error instanceof Error ? error.message : String(error),
         tone: "error",
       });
     } finally {
@@ -664,7 +669,7 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
       toast?.({ title: `${oauthModal.label} connected`, tone: "success" });
       setOauthModal(null);
     } catch (error) {
-      const message = getOAuthErrorMessage(error);
+      const message = getErrorMessage(error, "OAuth action failed without a diagnostic message; check the worker logs.");
       if (message.startsWith("OAuth credentials were saved")) {
         setOauthModal(null);
         refresh();
@@ -1362,11 +1367,16 @@ function CompanyRunPanel({ companyId }: { companyId: string }) {
     setBusy(true);
     try {
       const updated = (await refreshQuotasAction({ companyId })) as PoolState | undefined;
-      if (updated?.accounts) setState(updated);
+      if (updated?.accounts) {
+        setState(updated);
+        if (updated.quotaRefreshErrors?.length) {
+          toast?.({ title: updated.quotaRefreshErrors.join("; "), tone: "error" });
+        }
+      }
       else refresh();
     } catch (error) {
       toast?.({
-        title: error instanceof Error ? error.message : "Quota refresh failed",
+        title: error instanceof Error ? error.message : String(error),
         tone: "error",
       });
     } finally {

@@ -12,6 +12,7 @@ const AGY_BIN = "/paperclip/.local/bin/agy";
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const DEFAULT_THRESHOLD = 15;
 const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+const AGY_USAGE_RETRY_DELAY_MS = 1_500;
 const AUTH_REQUIRED_PATTERN = /please sign in|not authenticated|authentication required|authentication expired|auth required|login required|unauthenticated|invalid_grant|expired token/i;
 const OAUTH_CLIENT_ID = process.env.ANTIGRAVITY_OAUTH_CLIENT_ID ??
     "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
@@ -329,6 +330,19 @@ async function accountHasCredentials(companyId, account) {
         throw error;
     }
 }
+async function runAgyUsage(homeDir) {
+    const options = {
+        env: { ...process.env, HOME: homeDir, NO_BROWSER: "1" },
+        timeout: 15_000,
+    };
+    try {
+        return await pexecFile(AGY_BIN, ["usage"], options);
+    }
+    catch {
+        await new Promise((resolve) => setTimeout(resolve, AGY_USAGE_RETRY_DELAY_MS));
+        return pexecFile(AGY_BIN, ["usage"], options);
+    }
+}
 async function refreshSingleAccount(companyId, account, activeAccountId) {
     const homeDir = assertStoredHomeDir(companyId, account);
     if (!(await accountHasCredentials(companyId, account))) {
@@ -338,10 +352,7 @@ async function refreshSingleAccount(companyId, account, activeAccountId) {
     }
     try {
         await assertHomeSymlinksStayWithin(homeDir);
-        const { stdout, stderr } = await pexecFile(AGY_BIN, ["usage"], {
-            env: { ...process.env, HOME: homeDir, NO_BROWSER: "1" },
-            timeout: 15_000,
-        });
+        const { stdout, stderr } = await runAgyUsage(homeDir);
         const combined = `${stdout}\n${stderr}`;
         if (AUTH_REQUIRED_PATTERN.test(combined)) {
             account.status = "auth_required";
@@ -383,10 +394,19 @@ export async function refreshQuotas({ companyId, accountId, }) {
             throw new Error(`Account ${accountId} not found`);
         const results = await Promise.allSettled(targets.map((account) => refreshSingleAccount(companyId, account, state.activeAccountId)));
         await writeStateAtomic(companyId, state);
-        const failures = results.filter((result) => result.status === "rejected");
-        if (failures.length > 0) {
-            throw new AggregateError(failures.map((failure) => failure.reason), "One or more quota refreshes failed");
+        const failures = results.flatMap((result, index) => {
+            if (result.status !== "rejected")
+                return [];
+            const failedAccountId = targets[index].id;
+            console.warn("[antigravity-pool] refreshQuotas failed:", failedAccountId, result.reason);
+            const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
+            return [`Quota refresh failed (${failedAccountId}): ${reason}`];
+        });
+        if (failures.length === targets.length && failures.length > 0) {
+            throw new Error(failures.join("; "));
         }
+        if (failures.length > 0)
+            state.quotaRefreshErrors = failures;
         return state;
     });
 }
