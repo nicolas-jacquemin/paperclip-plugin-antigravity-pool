@@ -455,6 +455,8 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
   const setActiveAction = usePluginAction("setActiveAccount");
   const updateConfigAction = usePluginAction("updateAccountConfig");
   const addAccountAction = usePluginAction("addAccount");
+  const startOAuthAction = usePluginAction("startOAuthFlow");
+  const completeOAuthAction = usePluginAction("completeOAuthFlow");
   const removeAccountAction = usePluginAction("removeAccount");
   const disconnectAccountAction = usePluginAction("disconnectAccount");
 
@@ -463,12 +465,20 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
-  const [loginCommand, setLoginCommand] = useState<string | null>(null);
   const [newId, setNewId] = useState("");
   const [newLabel, setNewLabel] = useState("");
+  const [newPriority, setNewPriority] = useState(1);
   const [newMinQuota, setNewMinQuota] = useState(15);
   const [expandedThresholds, setExpandedThresholds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [oauthModal, setOauthModal] = useState<{
+    accountId: string;
+    label: string;
+    authUrl: string;
+    callbackInput: string;
+    submitting: boolean;
+    error: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (remoteState) {
@@ -601,6 +611,80 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
     }
   };
 
+  const openOAuthModal = (accountId: string, label: string, authUrl: string) => {
+    setOauthModal({
+      accountId,
+      label,
+      authUrl,
+      callbackInput: "",
+      submitting: false,
+      error: null,
+    });
+  };
+
+  const handleStartOAuth = async (accountId: string, label: string, existingAuthUrl?: string) => {
+    try {
+      const result = existingAuthUrl
+        ? { authUrl: existingAuthUrl }
+        : (await startOAuthAction({ companyId, accountId })) as { authUrl?: string } | undefined;
+      if (!result?.authUrl) throw new Error("OAuth authorization URL was not returned by the worker.");
+      openOAuthModal(accountId, label, result.authUrl);
+    } catch (error) {
+      toast?.({
+        title: error instanceof Error ? error.message : "Unable to start Google OAuth",
+        tone: "error",
+      });
+    }
+  };
+
+  const handleSubmitOAuth = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!oauthModal || !oauthModal.callbackInput.trim()) return;
+    setOauthModal((current) => current ? { ...current, submitting: true, error: null } : current);
+    try {
+      const updated = (await completeOAuthAction({
+        companyId,
+        accountId: oauthModal.accountId,
+        callbackInput: oauthModal.callbackInput.trim(),
+      })) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+      else refresh();
+      toast?.({ title: `${oauthModal.label} connected`, tone: "success" });
+      setOauthModal(null);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Google OAuth verification failed";
+      if (message.startsWith("OAuth credentials were saved")) {
+        setOauthModal(null);
+        refresh();
+        toast?.({ title: message, tone: "error" });
+        return;
+      }
+      setOauthModal((current) =>
+        current
+          ? {
+              ...current,
+              submitting: false,
+              error: message,
+            }
+          : current,
+      );
+    }
+  };
+
+  const copyOAuthUrl = async () => {
+    if (!oauthModal) return;
+    try {
+      await navigator.clipboard.writeText(oauthModal.authUrl);
+      toast?.({ title: "Google OAuth URL copied", tone: "success" });
+    } catch (error) {
+      toast?.({
+        title: error instanceof Error ? error.message : "Unable to copy the OAuth URL",
+        tone: "error",
+      });
+    }
+  };
+
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     const idToCreate = newId.trim();
@@ -609,35 +693,24 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
       const res = (await addAccountAction({
         id: idToCreate,
         label: labelToCreate,
+        priority: newPriority,
         minQuotaPercent: newMinQuota,
         companyId,
-      })) as { state?: PoolState; loginCommand?: string } | undefined;
+      })) as { state?: PoolState; authUrl?: string } | undefined;
       if (res?.state?.accounts) setState(res.state);
       else refresh();
+      if (!res?.authUrl) throw new Error("OAuth authorization URL was not returned by the worker.");
       setNewId("");
       setNewLabel("");
+      setNewPriority(
+        Math.max(0, ...(res.state?.accounts.map((account) => account.priority) ?? [])) + 1,
+      );
       setShowAdd(false);
-      if (res?.loginCommand) setLoginCommand(res.loginCommand);
+      openOAuthModal(idToCreate, labelToCreate, res.authUrl);
     } catch (error) {
       toast?.({ title: error instanceof Error ? error.message : "Account creation failed", tone: "error" });
     }
   };
-
-  const copyLoginCommand = async () => {
-    if (!loginCommand) return;
-    try {
-      await navigator.clipboard.writeText(loginCommand);
-      toast?.({ title: "Authentication command copied", tone: "success" });
-    } catch (error) {
-      toast?.({
-        title: error instanceof Error ? error.message : "Unable to copy the command",
-        tone: "error",
-      });
-    }
-  };
-
-  const commandForAccount = (accountId: string) =>
-    `kubectl exec -it -n agent-factory deployment/paperclip -- env HOME=/app/data/antigravity-accounts/${companyId}/${accountId} /paperclip/.local/bin/agy auth login`;
 
   const commitGroupThreshold = async (account: PoolAccount, group: string, value: number) => {
     const threshold = Math.max(0, Math.min(95, Math.round(value)));
@@ -702,10 +775,15 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
           </button>
           <button
             type="button"
-            onClick={() => setShowAdd((v) => !v)}
+            onClick={() => {
+              const nextPriority =
+                Math.max(0, ...state.accounts.map((account) => account.priority)) + 1;
+              setNewPriority(nextPriority);
+              setShowAdd((visible) => !visible);
+            }}
             style={btnPrimaryStyle}
           >
-            + Add OAuth Account
+            + Ajouter un compte OAuth
           </button>
         </div>
       </div>
@@ -752,13 +830,85 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
                 <button
                   key={a.id}
                   type="button"
-                  onClick={() => setLoginCommand(commandForAccount(a.id))}
+                  onClick={() => void handleStartOAuth(a.id, a.label)}
                   style={btnPrimaryStyle}
                 >
-                  Login {a.label}
+                  Reconnecter OAuth · {a.label}
                 </button>
               ))}
           </div>
+        </div>
+      )}
+
+      {oauthModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="antigravity-oauth-title"
+          style={{
+            ...cardStyle,
+            borderColor: "var(--primary, #18181b)",
+            display: "grid",
+            gap: 12,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <strong id="antigravity-oauth-title" style={{ fontSize: 15 }}>
+              Connexion Google OAuth — {oauthModal.label}
+            </strong>
+            <button type="button" onClick={() => setOauthModal(null)} style={btnStyle}>
+              Fermer
+            </button>
+          </div>
+          <div style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
+            Ouvrez la page Google, autorisez le compte, puis collez l’URL de retour ou le code reçu.
+            La session OAuth est isolée pour cette organisation et expire après 10 minutes.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <a
+              href={oauthModal.authUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ ...btnPrimaryStyle, textDecoration: "none" }}
+            >
+              Ouvrir Google OAuth ↗
+            </a>
+            <button type="button" onClick={() => void copyOAuthUrl()} style={btnStyle}>
+              Copier l’URL
+            </button>
+          </div>
+          <form onSubmit={handleSubmitOAuth} style={{ display: "grid", gap: 8 }}>
+            <label htmlFor="antigravity-oauth-callback" style={{ fontSize: 13 }}>
+              Coller l’URL de callback (localhost) ou le code OAuth
+            </label>
+            <input
+              id="antigravity-oauth-callback"
+              style={inputStyle}
+              value={oauthModal.callbackInput}
+              onChange={(event) =>
+                setOauthModal((current) =>
+                  current ? { ...current, callbackInput: event.target.value } : current,
+                )
+              }
+              placeholder="http://localhost:…/?code=… ou code OAuth"
+              autoComplete="off"
+              required
+            />
+            <div>
+              <button
+                type="submit"
+                disabled={oauthModal.submitting}
+                style={btnPrimaryStyle}
+              >
+                {oauthModal.submitting ? "Vérification des quotas…" : "Valider la connexion"}
+              </button>
+            </div>
+            {oauthModal.error && (
+              <div role="alert" style={{ fontSize: 12, color: "#ef4444" }}>
+                {oauthModal.error}
+              </div>
+            )}
+          </form>
         </div>
       )}
 
@@ -793,6 +943,18 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
             />
           </div>
           <div style={{ display: "grid", gap: 4 }}>
+            <label style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>Priority</label>
+            <input
+              style={{ ...inputStyle, width: 84 }}
+              type="number"
+              min={1}
+              step={1}
+              value={newPriority}
+              onChange={(e) => setNewPriority(Number(e.target.value))}
+              required
+            />
+          </div>
+          <div style={{ display: "grid", gap: 4 }}>
             <label style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
               Min threshold (%)
             </label>
@@ -806,28 +968,9 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
             />
           </div>
           <button type="submit" style={btnPrimaryStyle}>
-            Create OAuth Account
+            Ajouter et connecter
           </button>
         </form>
-      )}
-
-      {loginCommand && (
-        <div style={{ ...cardStyle, display: "grid", gap: 8 }}>
-          <strong>Authenticate this isolated account in the Paperclip pod</strong>
-          <code style={{ overflowWrap: "anywhere", fontSize: 12 }}>{loginCommand}</code>
-          <div>
-            <button type="button" onClick={() => void copyLoginCommand()} style={btnStyle}>
-              Copy command
-            </button>
-            <button
-              type="button"
-              onClick={() => setLoginCommand(null)}
-              style={{ ...btnStyle, marginLeft: 8 }}
-            >
-              Close
-            </button>
-          </div>
-        </div>
       )}
 
       {/* Liste des comptes */}
@@ -877,10 +1020,10 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
                     {acc.status === "auth_required" && (
                       <button
                         type="button"
-                        onClick={() => setLoginCommand(commandForAccount(acc.id))}
+                        onClick={() => void handleStartOAuth(acc.id, acc.label)}
                         style={btnPrimaryStyle}
                       >
-                        Show OAuth login command
+                        Reconnecter OAuth
                       </button>
                     )}
                     {acc.status !== "auth_required" && (
