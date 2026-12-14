@@ -311,7 +311,7 @@ function CompanyQuotasPage({ companyId }) {
         }
         catch (error) {
             toast?.({
-                title: error instanceof Error ? error.message : String(error),
+                title: getErrorMessage(error, "Quota refresh failed"),
                 tone: "error",
             });
         }
@@ -743,7 +743,7 @@ function CompanyRunPanel({ companyId }) {
         }
         catch (error) {
             toast?.({
-                title: error instanceof Error ? error.message : String(error),
+                title: getErrorMessage(error, "Quota refresh failed"),
                 tone: "error",
             });
         }
