@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 import { describeOAuthTokenError, normalizeOAuthCallbackInput } from "./oauth-callback.js";
+import { assertHomeSymlinksStayWithin } from "./home-safety.js";
 const pexecFile = promisify(execFile);
 const POOL_DIR = "/app/data/antigravity-accounts";
 const AGY_BIN = "/paperclip/.local/bin/agy";
@@ -74,24 +75,6 @@ function assertStoredHomeDir(companyId, account) {
         throw new Error(`Refusing unsafe HOME path for account ${account.id}`);
     }
     return expected;
-}
-async function assertNoSymlinksRecursively(directory) {
-    const info = await fs.lstat(directory);
-    if (!info.isDirectory() || info.isSymbolicLink()) {
-        throw new Error(`Refusing non-directory or symbolic-link OAuth HOME: ${directory}`);
-    }
-    await fs.chmod(directory, 0o700);
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
-        const entryPath = path.join(directory, entry.name);
-        if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) {
-            throw new Error(`Refusing unsupported entry inside isolated OAuth HOME: ${entryPath}`);
-        }
-        if (entry.isDirectory())
-            await assertNoSymlinksRecursively(entryPath);
-        if (entry.isFile() && (await fs.lstat(entryPath)).nlink > 1) {
-            throw new Error(`Refusing shared hard link inside isolated OAuth HOME: ${entryPath}`);
-        }
-    }
 }
 async function ensureCompanyDir(companyId) {
     const companyDir = companyDirFor(companyId);
@@ -336,7 +319,7 @@ function evaluateAccountEligibility(account, isActive) {
 async function accountHasCredentials(companyId, account) {
     const homeDir = assertStoredHomeDir(companyId, account);
     try {
-        await assertNoSymlinksRecursively(homeDir);
+        await assertHomeSymlinksStayWithin(homeDir);
         const tokenInfo = await fs.lstat(path.join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token"));
         return tokenInfo.isFile() && !tokenInfo.isSymbolicLink() && tokenInfo.nlink === 1;
     }
@@ -354,7 +337,7 @@ async function refreshSingleAccount(companyId, account, activeAccountId) {
         return;
     }
     try {
-        await assertNoSymlinksRecursively(homeDir);
+        await assertHomeSymlinksStayWithin(homeDir);
         const { stdout, stderr } = await pexecFile(AGY_BIN, ["usage"], {
             env: { ...process.env, HOME: homeDir, NO_BROWSER: "1" },
             timeout: 15_000,
@@ -491,7 +474,7 @@ export async function addAccount({ companyId, id, label, priority, minQuotaPerce
             throw error;
         }
         try {
-            await assertNoSymlinksRecursively(homeDir);
+            await assertHomeSymlinksStayWithin(homeDir);
             state.accounts.push({
                 id,
                 label: label?.trim() || id,
@@ -539,7 +522,7 @@ export async function startOAuthFlow({ companyId, accountId, }) {
         if (!account)
             throw new Error(`Account ${accountId} not found`);
         const homeDir = assertStoredHomeDir(companyId, account);
-        await assertNoSymlinksRecursively(homeDir);
+        await assertHomeSymlinksStayWithin(homeDir);
         const codeVerifier = crypto.randomBytes(32).toString("base64url");
         const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
         const oauthState = crypto.randomBytes(24).toString("base64url");
@@ -594,7 +577,7 @@ export async function completeOAuthFlow({ companyId, accountId, callbackInput, }
         if (!account || assertStoredHomeDir(companyId, account) !== session.homeDir) {
             throw new Error(`Account ${accountId} no longer matches this OAuth session`);
         }
-        await assertNoSymlinksRecursively(session.homeDir);
+        await assertHomeSymlinksStayWithin(session.homeDir);
         const tokenBody = new URLSearchParams({
             grant_type: "authorization_code",
             code,
@@ -628,7 +611,7 @@ export async function completeOAuthFlow({ companyId, accountId, callbackInput, }
         const tokenPath = path.join(session.homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
         const tokenDirectory = path.dirname(tokenPath);
         await fs.mkdir(tokenDirectory, { recursive: true, mode: 0o700 });
-        await assertNoSymlinksRecursively(session.homeDir);
+        await assertHomeSymlinksStayWithin(session.homeDir);
         let existingRefreshToken = "";
         try {
             const existingTokenInfo = await fs.lstat(tokenPath);
@@ -692,7 +675,7 @@ export async function removeAccount({ companyId, accountId, }) {
             throw new Error(`Account ${accountId} not found`);
         const homeDir = assertStoredHomeDir(companyId, target);
         try {
-            await assertNoSymlinksRecursively(homeDir);
+            await assertHomeSymlinksStayWithin(homeDir);
         }
         catch (error) {
             if (error.code !== "ENOENT")
@@ -714,7 +697,7 @@ export async function removeAccount({ companyId, accountId, }) {
         }
         await writeStateAtomic(companyId, state);
         try {
-            await assertNoSymlinksRecursively(homeDir);
+            await assertHomeSymlinksStayWithin(homeDir);
             await fs.rm(homeDir, { recursive: true });
         }
         catch (error) {
@@ -733,7 +716,7 @@ export async function disconnectAccount({ companyId, accountId, }) {
         if (!account)
             throw new Error(`Account ${accountId} not found`);
         const homeDir = assertStoredHomeDir(companyId, account);
-        await assertNoSymlinksRecursively(homeDir);
+        await assertHomeSymlinksStayWithin(homeDir);
         const tokenPath = path.join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
         try {
             const info = await fs.lstat(tokenPath);
@@ -778,7 +761,7 @@ export async function listModels({ companyId }) {
         if (!active || !(await accountHasCredentials(companyId, active)))
             return [];
         const homeDir = assertStoredHomeDir(companyId, active);
-        await assertNoSymlinksRecursively(homeDir);
+        await assertHomeSymlinksStayWithin(homeDir);
         const { stdout } = await pexecFile(AGY_BIN, ["models"], {
             env: { ...process.env, HOME: homeDir, NO_BROWSER: "1" },
             timeout: 15_000,
