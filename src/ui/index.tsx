@@ -438,8 +438,16 @@ export function AntigravitySidebarEntry() {
 }
 
 export function AntigravityQuotasPage() {
-  const { data: remoteState, refresh } = usePluginData<PoolState>("getState");
-  const { data: models } = usePluginData<Array<{ id: string; label: string }>>("listModels");
+  const { companyId } = useHostContext();
+  if (!companyId) {
+    return <div style={{ padding: 24 }}>Select an organization to view Antigravity quotas.</div>;
+  }
+  return <CompanyQuotasPage key={companyId} companyId={companyId} />;
+}
+
+function CompanyQuotasPage({ companyId }: { companyId: string }) {
+  const { data: remoteState, refresh } = usePluginData<PoolState>("getPoolState", { companyId });
+  const { data: models } = usePluginData<Array<{ id: string; label: string }>>("listModels", { companyId });
   const toast = usePluginToast();
 
   const refreshQuotasAction = usePluginAction("refreshQuotas");
@@ -449,27 +457,18 @@ export function AntigravityQuotasPage() {
   const addAccountAction = usePluginAction("addAccount");
   const removeAccountAction = usePluginAction("removeAccount");
   const disconnectAccountAction = usePluginAction("disconnectAccount");
-  const startOAuthAction = usePluginAction("startOAuth");
-  const submitOAuthCodeAction = usePluginAction("submitOAuthCode");
 
-  // Keep local state copy so background refreshes never blank/unmount the page
   const [state, setState] = useState<PoolState | null>(null);
   const [draftThresholds, setDraftThresholds] = useState<Record<string, number>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [loginCommand, setLoginCommand] = useState<string | null>(null);
   const [newId, setNewId] = useState("");
   const [newLabel, setNewLabel] = useState("");
   const [newMinQuota, setNewMinQuota] = useState(15);
+  const [expandedThresholds, setExpandedThresholds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [oauthModal, setOauthModal] = useState<{
-    accountId: string;
-    label: string;
-    authUrl: string;
-    code: string;
-    submitting: boolean;
-    error: string | null;
-  } | null>(null);
 
   useEffect(() => {
     if (remoteState) {
@@ -484,7 +483,7 @@ export function AntigravityQuotasPage() {
     }
   }, [remoteState]);
 
-  // Poll getState every 30s while tab is visible (instant read from worker)
+  // Poll this organization's state while the page is visible.
   useEffect(() => {
     const id = setInterval(() => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
@@ -497,9 +496,14 @@ export function AntigravityQuotasPage() {
   const handleRefresh = async () => {
     setBusy(true);
     try {
-      const updated = (await refreshQuotasAction({})) as PoolState | undefined;
+      const updated = (await refreshQuotasAction({ companyId })) as PoolState | undefined;
       if (updated?.accounts) setState(updated);
       else refresh();
+    } catch (error) {
+      toast?.({
+        title: error instanceof Error ? error.message : "Quota refresh failed",
+        tone: "error",
+      });
     } finally {
       setBusy(false);
     }
@@ -509,20 +513,29 @@ export function AntigravityQuotasPage() {
     if (!state) return;
     const nextPaused = !state.paused;
     setState({ ...state, paused: nextPaused });
-    const updated = (await setPausedAction({ paused: nextPaused })) as PoolState | undefined;
-    if (updated?.accounts) setState(updated);
-    toast?.({
-      title: nextPaused ? "Adapter paused" : "Adapter active",
-      tone: nextPaused ? "warn" : "success",
-    });
+    try {
+      const updated = (await setPausedAction({ companyId, paused: nextPaused })) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+      toast?.({
+        title: nextPaused ? "Adapter paused" : "Adapter active",
+        tone: nextPaused ? "warn" : "success",
+      });
+    } catch (error) {
+      setState((current) => current ? { ...current, paused: !nextPaused } : current);
+      toast?.({ title: error instanceof Error ? error.message : "Pause update failed", tone: "error" });
+    }
   };
 
   const handleActivate = async (accountId: string) => {
     if (!state) return;
-    const updated = (await setActiveAction({ accountId })) as PoolState | undefined;
-    if (updated?.accounts) setState(updated);
-    else refresh();
-    toast?.({ title: `Active account: ${accountId}`, tone: "success" });
+    try {
+      const updated = (await setActiveAction({ companyId, accountId })) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+      else refresh();
+      toast?.({ title: `Active account: ${accountId}`, tone: "success" });
+    } catch (error) {
+      toast?.({ title: error instanceof Error ? error.message : "Account activation failed", tone: "error" });
+    }
   };
 
   const commitThreshold = async (account: PoolAccount, value: number) => {
@@ -542,6 +555,7 @@ export function AntigravityQuotasPage() {
     );
     try {
       const updated = (await updateConfigAction({
+        companyId,
         accountId: account.id,
         minQuotaPercent: clamped,
         minQuotaByGroup: account.minQuotaByGroup,
@@ -551,95 +565,97 @@ export function AntigravityQuotasPage() {
         title: `Saved threshold for ${account.label} (${clamped}%)`,
         tone: "success",
       });
+    } catch (error) {
+      refresh();
+      toast?.({
+        title: error instanceof Error ? error.message : "Threshold update failed",
+        tone: "error",
+      });
     } finally {
       setSavingId(null);
     }
   };
 
-  const handleStartOAuth = async (accountId: string, label: string) => {
+  const handleDisconnect = async (account: PoolAccount) => {
     try {
-      const res = (await startOAuthAction({ accountId })) as { authUrl?: string } | undefined;
-      if (res?.authUrl) {
-        setOauthModal({
-          accountId,
-          label,
-          authUrl: res.authUrl,
-          code: "",
-          submitting: false,
-          error: null,
-        });
-      }
-    } catch (err) {
-      toast?.({
-        title: err instanceof Error ? err.message : "OAuth error",
-        tone: "error",
-      });
-    }
-  };
-
-  const handleSubmitOAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!oauthModal || !oauthModal.code.trim()) return;
-    setOauthModal((prev) => (prev ? { ...prev, submitting: true, error: null } : prev));
-    try {
-      const updated = (await submitOAuthCodeAction({
-        accountId: oauthModal.accountId,
-        code: oauthModal.code.trim(),
-      })) as PoolState | undefined;
+      const updated = (await disconnectAccountAction({ companyId, accountId: account.id })) as
+        | PoolState
+        | undefined;
       if (updated?.accounts) setState(updated);
       else refresh();
-      toast?.({ title: `Account ${oauthModal.label} connected`, tone: "success" });
-      setOauthModal(null);
-    } catch (err) {
-      setOauthModal((prev) =>
-        prev
-          ? {
-              ...prev,
-              submitting: false,
-              error: err instanceof Error ? err.message : "Failed to validate code",
-            }
-          : prev,
-      );
+      toast?.({ title: `${account.label} disconnected`, tone: "warn" });
+    } catch (error) {
+      toast?.({ title: error instanceof Error ? error.message : "Disconnect failed", tone: "error" });
     }
-  };
-
-  const handleDisconnect = async (account: PoolAccount) => {
-    const updated = (await disconnectAccountAction({ accountId: account.id })) as
-      | PoolState
-      | undefined;
-    if (updated?.accounts) setState(updated);
-    else refresh();
-    toast?.({ title: `${account.label} disconnected`, tone: "warn" });
   };
 
   const handleRemove = async (account: PoolAccount) => {
-    const updated = (await removeAccountAction({ id: account.id })) as PoolState | undefined;
-    if (updated?.accounts) setState(updated);
-    else refresh();
-    setConfirmDeleteId(null);
-    toast?.({ title: `${account.label} deleted`, tone: "info" });
+    try {
+      const updated = (await removeAccountAction({ companyId, accountId: account.id })) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+      else refresh();
+      setConfirmDeleteId(null);
+      toast?.({ title: `${account.label} deleted`, tone: "info" });
+    } catch (error) {
+      toast?.({ title: error instanceof Error ? error.message : "Account removal failed", tone: "error" });
+    }
   };
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     const idToCreate = newId.trim();
     const labelToCreate = newLabel.trim() || idToCreate;
-    const res = (await addAccountAction({
-      id: idToCreate,
-      label: labelToCreate,
-      minQuotaPercent: newMinQuota,
-    })) as { state?: PoolState } | undefined;
-    if (res?.state?.accounts) setState(res.state);
-    else refresh();
-    setNewId("");
-    setNewLabel("");
-    setShowAdd(false);
-    // Open integrated OAuth flow immediately for the newly added account
-    const createdAcc = res?.state?.accounts.find((a) => a.label === labelToCreate) ?? {
-      id: idToCreate.replace(/[^a-zA-Z0-9_-]/g, ""),
-      label: labelToCreate,
-    };
-    await handleStartOAuth(createdAcc.id, createdAcc.label);
+    try {
+      const res = (await addAccountAction({
+        id: idToCreate,
+        label: labelToCreate,
+        minQuotaPercent: newMinQuota,
+        companyId,
+      })) as { state?: PoolState; loginCommand?: string } | undefined;
+      if (res?.state?.accounts) setState(res.state);
+      else refresh();
+      setNewId("");
+      setNewLabel("");
+      setShowAdd(false);
+      if (res?.loginCommand) setLoginCommand(res.loginCommand);
+    } catch (error) {
+      toast?.({ title: error instanceof Error ? error.message : "Account creation failed", tone: "error" });
+    }
+  };
+
+  const copyLoginCommand = async () => {
+    if (!loginCommand) return;
+    try {
+      await navigator.clipboard.writeText(loginCommand);
+      toast?.({ title: "Authentication command copied", tone: "success" });
+    } catch (error) {
+      toast?.({
+        title: error instanceof Error ? error.message : "Unable to copy the command",
+        tone: "error",
+      });
+    }
+  };
+
+  const commandForAccount = (accountId: string) =>
+    `kubectl exec -it -n agent-factory deployment/paperclip -- env HOME=/app/data/antigravity-accounts/${companyId}/${accountId} /paperclip/.local/bin/agy auth login`;
+
+  const commitGroupThreshold = async (account: PoolAccount, group: string, value: number) => {
+    const threshold = Math.max(0, Math.min(95, Math.round(value)));
+    const minQuotaByGroup = { ...account.minQuotaByGroup, [group]: threshold };
+    try {
+      const updated = (await updateConfigAction({
+        companyId,
+        accountId: account.id,
+        minQuotaByGroup,
+      })) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+    } catch (error) {
+      refresh();
+      toast?.({
+        title: error instanceof Error ? error.message : "Group threshold update failed",
+        tone: "error",
+      });
+    }
   };
 
   if (!state) {
@@ -674,8 +690,12 @@ export function AntigravityQuotasPage() {
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <StatusBadge
+            status={state.paused ? "error" : "ok"}
+            label={state.paused ? "PAUSED" : "Running"}
+          />
           <button type="button" onClick={handleTogglePause} style={btnStyle}>
-            {state.paused ? "▶ Resume" : "⏸ Pause"}
+            {state.paused ? "▶ Resume Adapter" : "⏸ Pause Adapter"}
           </button>
           <button type="button" onClick={handleRefresh} disabled={busy} style={btnStyle}>
             {busy ? "Refreshing…" : "↻ Refresh Quotas"}
@@ -685,7 +705,7 @@ export function AntigravityQuotasPage() {
             onClick={() => setShowAdd((v) => !v)}
             style={btnPrimaryStyle}
           >
-            + Add Account
+            + Add OAuth Account
           </button>
         </div>
       </div>
@@ -698,8 +718,8 @@ export function AntigravityQuotasPage() {
           gap: 12,
         }}
       >
-        <MetricCard label="Active Account" value={state.activeAccountId} />
-        <MetricCard label="Pool Status" value={state.paused ? "Paused" : "Active"} />
+        <MetricCard label="Active Account" value={state.activeAccountId ?? "—"} />
+        <MetricCard label="Pool Status" value={state.paused ? "PAUSED" : "Running"} />
         <MetricCard label="Configured Accounts" value={state.accounts.length} />
         <MetricCard
           label="Discovered Models"
@@ -732,71 +752,13 @@ export function AntigravityQuotasPage() {
                 <button
                   key={a.id}
                   type="button"
-                  onClick={() => void handleStartOAuth(a.id, a.label)}
+                  onClick={() => setLoginCommand(commandForAccount(a.id))}
                   style={btnPrimaryStyle}
                 >
-                  Reconnect {a.label}
+                  Login {a.label}
                 </button>
               ))}
           </div>
-        </div>
-      )}
-
-      {/* Integrated OAuth2 PKCE Modal */}
-      {oauthModal && (
-        <div
-          style={{
-            ...cardStyle,
-            borderColor: "var(--primary, #18181b)",
-            display: "grid",
-            gap: 12,
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <strong style={{ fontSize: 15 }}>
-              Google OAuth Sign-In — {oauthModal.label}
-            </strong>
-            <button type="button" onClick={() => setOauthModal(null)} style={btnStyle}>
-              Close
-            </button>
-          </div>
-          <div style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
-            1. Click the button below to sign in with Google.
-            <br />
-            2. Copy the authorization code shown on <code>antigravity.google/oauth-callback</code>{" "}
-            and paste it below.
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <a
-              href={oauthModal.authUrl}
-              target="_blank"
-              rel="noreferrer"
-              style={{ ...btnPrimaryStyle, textDecoration: "none" }}
-            >
-              Open Google Login ↗
-            </a>
-          </div>
-          <form onSubmit={handleSubmitOAuth} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <input
-              style={{ ...inputStyle, flex: 1, minWidth: 260 }}
-              value={oauthModal.code}
-              onChange={(e) =>
-                setOauthModal((prev) => (prev ? { ...prev, code: e.target.value } : prev))
-              }
-              placeholder="Paste the Google authorization code (or full callback URL)"
-              required
-            />
-            <button
-              type="submit"
-              disabled={oauthModal.submitting}
-              style={btnPrimaryStyle}
-            >
-              {oauthModal.submitting ? "Validating…" : "Submit Code"}
-            </button>
-          </form>
-          {oauthModal.error && (
-            <div style={{ fontSize: 12, color: "#ef4444" }}>{oauthModal.error}</div>
-          )}
         </div>
       )}
 
@@ -844,9 +806,28 @@ export function AntigravityQuotasPage() {
             />
           </div>
           <button type="submit" style={btnPrimaryStyle}>
-            Create
+            Create OAuth Account
           </button>
         </form>
+      )}
+
+      {loginCommand && (
+        <div style={{ ...cardStyle, display: "grid", gap: 8 }}>
+          <strong>Authenticate this isolated account in the Paperclip pod</strong>
+          <code style={{ overflowWrap: "anywhere", fontSize: 12 }}>{loginCommand}</code>
+          <div>
+            <button type="button" onClick={() => void copyLoginCommand()} style={btnStyle}>
+              Copy command
+            </button>
+            <button
+              type="button"
+              onClick={() => setLoginCommand(null)}
+              style={{ ...btnStyle, marginLeft: 8 }}
+            >
+              Close
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Liste des comptes */}
@@ -879,7 +860,7 @@ export function AntigravityQuotasPage() {
                       </span>
                     )}
                     <span style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-                      ({acc.id} &middot; priority {acc.priority})
+                      ({acc.id} &middot; #{acc.priority})
                     </span>
                     <StatusBadge status={badge.status} label={badge.label} />
                   </div>
@@ -890,16 +871,18 @@ export function AntigravityQuotasPage() {
                         onClick={() => handleActivate(acc.id)}
                         style={btnStyle}
                       >
-                        Set Active
+                        Activate this account
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => void handleStartOAuth(acc.id, acc.label)}
-                      style={acc.status === "auth_required" ? btnPrimaryStyle : btnStyle}
-                    >
-                      {acc.status === "auth_required" ? "Connect" : "Reconnect"}
-                    </button>
+                    {acc.status === "auth_required" && (
+                      <button
+                        type="button"
+                        onClick={() => setLoginCommand(commandForAccount(acc.id))}
+                        style={btnPrimaryStyle}
+                      >
+                        Show OAuth login command
+                      </button>
+                    )}
                     {acc.status !== "auth_required" && (
                       <button
                         type="button"
@@ -983,6 +966,81 @@ export function AntigravityQuotasPage() {
                   </span>
                 </div>
 
+                <div style={{ marginBottom: 14 }}>
+                  <button
+                    type="button"
+                    aria-expanded={Boolean(expandedThresholds[acc.id])}
+                    onClick={() =>
+                      setExpandedThresholds((previous) => ({
+                        ...previous,
+                        [acc.id]: !previous[acc.id],
+                      }))
+                    }
+                    style={{ ...btnStyle, height: 28, fontSize: 12 }}
+                  >
+                    {expandedThresholds[acc.id] ? "Hide" : "Set"} model-group thresholds
+                  </button>
+                  {expandedThresholds[acc.id] && (
+                    <div
+                      style={{
+                        display: "grid",
+                        gap: 8,
+                        marginTop: 10,
+                        maxWidth: 420,
+                      }}
+                    >
+                      {groupAccountQuotas(acc.quotas).map((group) => (
+                        <label
+                          key={group.name}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 10,
+                            fontSize: 12,
+                          }}
+                        >
+                          <span>{group.name}</span>
+                          <span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={95}
+                              value={acc.minQuotaByGroup?.[group.name] ?? currentThresh}
+                              onBlur={(event) =>
+                                void commitGroupThreshold(acc, group.name, Number(event.target.value))
+                              }
+                              onChange={(event) => {
+                                const value = Number(event.target.value);
+                                setState((previous) =>
+                                  previous
+                                    ? {
+                                        ...previous,
+                                        accounts: previous.accounts.map((account) =>
+                                          account.id === acc.id
+                                            ? {
+                                                ...account,
+                                                minQuotaByGroup: {
+                                                  ...account.minQuotaByGroup,
+                                                  [group.name]: value,
+                                                },
+                                              }
+                                            : account,
+                                        ),
+                                      }
+                                    : previous,
+                                );
+                              }}
+                              style={{ ...inputStyle, width: 68, textAlign: "right" }}
+                            />{" "}
+                            %
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {/* Concentric circular quota rings */}
                 {acc.quotas.length === 0 ? (
                   <div style={{ fontSize: 13, color: "var(--muted-foreground, #71717a)" }}>
@@ -1013,9 +1071,22 @@ export function AntigravityQuotasPage() {
 }
 
 export function AntigravityPoolWidget() {
-  const { data: state, refresh } = usePluginData<PoolState>("getState");
+  const { companyId } = useHostContext();
+  if (!companyId) return null;
+  return <CompanyPoolWidget key={companyId} companyId={companyId} />;
+}
+
+function CompanyPoolWidget({ companyId }: { companyId: string }) {
+  const { data: remoteState, refresh } = usePluginData<PoolState>("getPoolState", { companyId });
+  const setPausedAction = usePluginAction("setPaused");
+  const toast = usePluginToast();
   const nav = useHostNavigation();
   const href = useCompanyHref("antigravity-quotas");
+  const [state, setState] = useState<PoolState | null>(null);
+
+  useEffect(() => {
+    if (remoteState) setState(remoteState);
+  }, [remoteState]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -1027,7 +1098,24 @@ export function AntigravityPoolWidget() {
   }, [refresh]);
 
   if (!state) return null;
-  const sorted = state.accounts.slice().sort((a, b) => a.priority - b.priority);
+  const active = state.accounts.find((account) => account.id === state.activeAccountId);
+  const primaryGroups = active ? groupAccountQuotas(active.quotas).slice(0, 3) : [];
+
+  const togglePaused = async () => {
+    const paused = !state.paused;
+    setState({ ...state, paused });
+    try {
+      const updated = (await setPausedAction({ companyId, paused })) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+    } catch (error) {
+      setState({ ...state, paused: !paused });
+      refresh();
+      toast?.({
+        title: error instanceof Error ? error.message : "Pause update failed",
+        tone: "error",
+      });
+    }
+  };
 
   return (
     <div style={{ ...cardStyle, display: "grid", gap: 12 }}>
@@ -1035,128 +1123,71 @@ export function AntigravityPoolWidget() {
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ fontWeight: 600, fontSize: 14 }}>Antigravity Quotas</span>
           <StatusBadge
-            status={state.paused ? "warning" : "ok"}
-            label={state.paused ? "Paused" : "Active"}
+            status={state.paused ? "error" : "ok"}
+            label={state.paused ? "Paused" : "Running"}
           />
         </div>
-        <button
-          type="button"
-          onClick={() => nav.navigate(href)}
-          style={{ ...btnStyle, height: 26, fontSize: 12, padding: "0 8px" }}
-        >
-          Manage →
-        </button>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            type="button"
+            onClick={() => void togglePaused()}
+            style={{ ...btnStyle, height: 26, fontSize: 12, padding: "0 8px" }}
+          >
+            {state.paused ? "Resume" : "Pause"}
+          </button>
+          <button
+            type="button"
+            onClick={() => nav.navigate(href)}
+            style={{ ...btnStyle, height: 26, fontSize: 12, padding: "0 8px" }}
+          >
+            Manage →
+          </button>
+        </div>
       </div>
 
-      <div style={{ display: "grid", gap: 10 }}>
-        {sorted.map((acc) => {
-          const badge = STATUS_MAP[acc.status] || STATUS_MAP.standby;
-          const groups = groupAccountQuotas(acc.quotas);
-          return (
-            <div
-              key={acc.id}
-              style={{
-                border: "1px solid var(--border, #e4e4e7)",
-                borderRadius: 6,
-                padding: "10px 12px",
-                background: "var(--background, #ffffff)",
-                display: "grid",
-                gap: 8,
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                  <span style={{ fontWeight: 600, fontSize: 13 }}>{acc.label}</span>
-                  {acc.email && (
-                    <span
-                      style={{
-                        fontSize: 11,
-                        color: "var(--muted-foreground, #71717a)",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {acc.email}
-                    </span>
-                  )}
-                </div>
-                <StatusBadge status={badge.status} label={badge.label} />
-              </div>
-
-              {groups.length === 0 ? (
-                <div style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
-                  Quotas not loaded yet
-                </div>
-              ) : (
-                <div style={{ display: "grid", gap: 6 }}>
-                  {groups.map((grp) => {
-                    const primary = grp.windows[0];
-                    const pct = primary?.remainingPercent ?? 100;
-                    const thresh = acc.minQuotaByGroup?.[grp.name] ?? acc.minQuotaPercent;
-                    const resetStr = formatResetAt(primary?.resetAt ?? null);
-                    const barColor =
-                      pct <= thresh ? "#ef4444" : pct <= thresh + 15 ? "#f59e0b" : "#22c55e";
-                    return (
-                      <div key={grp.name} style={{ display: "grid", gap: 3 }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
-                          <span style={{ fontWeight: 500 }}>
-                            {grp.name}
-                            {primary?.label ? (
-                              <span style={{ color: "var(--muted-foreground, #71717a)", fontWeight: 400 }}>
-                                {" "}({primary.label})
-                              </span>
-                            ) : null}
-                          </span>
-                          <span style={{ color: "var(--muted-foreground, #71717a)" }}>
-                            <strong style={{ color: "var(--foreground, #09090b)" }}>{pct}%</strong>
-                            {resetStr ? ` · ${resetStr}` : ""}
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            position: "relative",
-                            height: 6,
-                            borderRadius: 999,
-                            background: "var(--muted, #e4e4e7)",
-                            overflow: "hidden",
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: `${pct}%`,
-                              height: "100%",
-                              borderRadius: 999,
-                              background: barColor,
-                            }}
-                          />
-                          <div
-                            style={{
-                              position: "absolute",
-                              left: `${thresh}%`,
-                              top: 0,
-                              bottom: 0,
-                              width: 2,
-                              background: "var(--foreground, #09090b)",
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+      <div style={{ fontSize: 13 }}>
+        Active account: <strong>{active?.label ?? "None configured"}</strong>
+      </div>
+      {primaryGroups.map((group) => {
+        const primary = group.windows[0];
+        const threshold = active?.minQuotaByGroup?.[group.name] ?? active?.minQuotaPercent ?? 0;
+        const remaining = primary?.remainingPercent ?? 0;
+        return (
+          <div key={group.name} style={{ display: "grid", gap: 4 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+              <span>{group.name}</span>
+              <span>
+                <strong>{remaining}%</strong> remaining · threshold {threshold}%
+              </span>
             </div>
-          );
-        })}
-      </div>
+            <div style={{ height: 6, position: "relative", borderRadius: 999, background: "var(--muted, #e4e4e7)" }}>
+              <div
+                style={{
+                  width: `${remaining}%`,
+                  height: "100%",
+                  borderRadius: 999,
+                  background: remaining <= threshold ? "#ef4444" : "#22c55e",
+                }}
+              />
+              <div style={{ position: "absolute", left: `${threshold}%`, top: 0, bottom: 0, width: 2, background: "var(--foreground, #09090b)" }} />
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
 
 export function AntigravityRunPanel() {
-  const { data: remoteState, refresh } = usePluginData<PoolState>("getState");
+  const { companyId } = useHostContext();
+  if (!companyId) return null;
+  return <CompanyRunPanel key={companyId} companyId={companyId} />;
+}
+
+function CompanyRunPanel({ companyId }: { companyId: string }) {
+  const { data: remoteState, refresh } = usePluginData<PoolState>("getPoolState", { companyId });
   const refreshQuotasAction = usePluginAction("refreshQuotas");
+  const toast = usePluginToast();
   const [state, setState] = useState<PoolState | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -1176,9 +1207,14 @@ export function AntigravityRunPanel() {
   const handleRefresh = async () => {
     setBusy(true);
     try {
-      const updated = (await refreshQuotasAction({})) as PoolState | undefined;
+      const updated = (await refreshQuotasAction({ companyId })) as PoolState | undefined;
       if (updated?.accounts) setState(updated);
       else refresh();
+    } catch (error) {
+      toast?.({
+        title: error instanceof Error ? error.message : "Quota refresh failed",
+        tone: "error",
+      });
     } finally {
       setBusy(false);
     }
