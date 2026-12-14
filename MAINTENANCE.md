@@ -32,16 +32,17 @@ This document describes the architecture, dynamic behaviors, and known assumptio
    - Currently routes `claude` / `sonnet` / `opus` / `gpt` → `"Claude and GPT models"`, and all other models → `"Gemini Models"`.
    - **If Google introduces a 3rd independent quota family** (e.g. Veo/Imagen), add its model prefix check to `mapModelToGroup()`.
 3. **OAuth HOME isolation (`src/worker.ts`)**:
-   - Authenticate each account from the returned `kubectl exec ... env HOME=/app/data/antigravity-accounts/<companyId>/<accountId> ... agy auth login` command.
-   - Never copy credentials from the legacy global HOME or another organization/account; existing account HOME directories are not reused when adding an account.
+   - The web OAuth flow binds each PKCE session to `<companyId>:<accountId>` and writes the exchanged token only to that account's isolated HOME.
+   - Never copy credentials from another organization/account; existing account HOME directories are not reused when adding an account.
+   - `ANTIGRAVITY_OAUTH_CLIENT_SECRET` may be provided through the worker environment; no client secret is embedded in the plugin source.
 
 ---
 
 ## 4. Quick Pod Diagnostics
 ```bash
 # Check installed agy CLI version & raw usage/models output
-kubectl exec -n agent-factory deploy/paperclip -- /paperclip/.local/bin/agy --version
-kubectl exec -n agent-factory deploy/paperclip -- env HOME=/app/data/antigravity-accounts/<companyId>/<accountId> /paperclip/.local/bin/agy usage
+/paperclip/.local/bin/agy --version
+/paperclip/.local/bin/agy usage
 
 # Restart pod to pull latest GitHub commits via initContainer
 kubectl rollout restart deployment/paperclip -n agent-factory

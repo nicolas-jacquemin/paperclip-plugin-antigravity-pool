@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import crypto from "node:crypto";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -11,7 +12,22 @@ const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const DEFAULT_THRESHOLD = 15;
 const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const AUTH_REQUIRED_PATTERN =
-  /please sign in|not authenticated|authentication required|authentication expired|auth required|login required|agy auth login|unauthenticated|invalid_grant|expired token/i;
+  /please sign in|not authenticated|authentication required|authentication expired|auth required|login required|unauthenticated|invalid_grant|expired token/i;
+const OAUTH_CLIENT_ID =
+  process.env.ANTIGRAVITY_OAUTH_CLIENT_ID ??
+  "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+const OAUTH_CLIENT_SECRET = process.env.ANTIGRAVITY_OAUTH_CLIENT_SECRET;
+const OAUTH_REDIRECT_URI = "https://antigravity.google/oauth-callback";
+const OAUTH_SCOPES = [
+  "https://www.googleapis.com/auth/cloud-platform",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+  "https://www.googleapis.com/auth/cclog",
+  "https://www.googleapis.com/auth/experimentsandconfigs",
+  "https://www.googleapis.com/auth/aicode",
+  "openid",
+].join(" ");
+const OAUTH_SESSION_TTL_MS = 10 * 60 * 1000;
 
 export type PoolAccountStatus =
   | "active"
@@ -59,6 +75,33 @@ export interface DiscoveredModel {
   id: string;
   label: string;
 }
+
+interface PendingOAuthSession {
+  companyId: string;
+  accountId: string;
+  homeDir: string;
+  codeVerifier: string;
+  state: string;
+  createdAt: number;
+}
+
+const pendingOAuthSessions = new Map<string, PendingOAuthSession>();
+
+function oauthSessionKey(companyId: string, accountId: string): string {
+  assertSafeId(companyId, "companyId");
+  assertSafeId(accountId, "accountId");
+  return `${companyId}:${accountId}`;
+}
+
+function cleanExpiredOAuthSessions(): void {
+  const now = Date.now();
+  for (const [key, session] of pendingOAuthSessions) {
+    if (now - session.createdAt >= OAUTH_SESSION_TTL_MS) pendingOAuthSessions.delete(key);
+  }
+}
+
+const oauthCleanupTimer = setInterval(cleanExpiredOAuthSessions, 60_000);
+oauthCleanupTimer.unref?.();
 
 function assertSafeId(value: unknown, name: string): asserts value is string {
   if (typeof value !== "string" || !ID_PATTERN.test(value)) {
@@ -516,11 +559,6 @@ export async function setPaused({
   });
 }
 
-function loginCommand(companyId: string, accountId: string): string {
-  const homeDir = accountHomeDirFor(companyId, accountId);
-  return `kubectl exec -it -n agent-factory deployment/paperclip -- env HOME=${homeDir} ${AGY_BIN} auth login`;
-}
-
 export async function addAccount({
   companyId,
   id,
@@ -533,10 +571,10 @@ export async function addAccount({
   label?: string;
   priority?: number;
   minQuotaPercent?: number;
-}): Promise<{ state: PoolState; loginCommand: string }> {
+}): Promise<{ state: PoolState; authUrl: string }> {
   assertSafeId(id, "accountId");
   const threshold = clampQuota(minQuotaPercent);
-  return withCompanyLock(companyId, async () => {
+  const state = await withCompanyLock(companyId, async () => {
     const state = await readState(companyId);
     if (state.accounts.some((account) => account.id === id)) {
       throw new Error(`Account ${id} already exists`);
@@ -552,7 +590,14 @@ export async function addAccount({
     if (!Number.isInteger(nextPriority) || nextPriority < 1) {
       throw new Error("Priority must be a positive integer");
     }
-    await fs.mkdir(homeDir, { mode: 0o700 });
+    try {
+      await fs.mkdir(homeDir, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new Error(`Refusing to reuse existing OAuth HOME: ${homeDir}`);
+      }
+      throw error;
+    }
     try {
       await assertNoSymlinksRecursively(homeDir);
       state.accounts.push({
@@ -571,8 +616,243 @@ export async function addAccount({
       await fs.rm(homeDir, { recursive: true, force: true });
       throw error;
     }
-    return { state, loginCommand: loginCommand(companyId, id) };
+    return state;
   });
+  const { authUrl } = await startOAuthFlow({ companyId, accountId: id });
+  return { state, authUrl };
+}
+
+function parseOAuthCallback(callbackInput: string, expectedState: string): string {
+  const input = callbackInput.trim();
+  if (!input) throw new Error("Paste the Google OAuth callback URL or authorization code.");
+
+  let code = input;
+  let returnedState: string | null = null;
+  if (/^https?:\/\//i.test(input)) {
+    let callback: URL;
+    try {
+      callback = new URL(input);
+    } catch {
+      throw new Error("The callback URL is invalid.");
+    }
+    if (callback.searchParams.has("error")) {
+      throw new Error(`Google OAuth failed: ${callback.searchParams.get("error")}`);
+    }
+    code = callback.searchParams.get("code") ?? "";
+    returnedState = callback.searchParams.get("state");
+  } else if (/(?:^|[?&])code=/.test(input)) {
+    const query = input.includes("?") ? input.slice(input.indexOf("?") + 1) : input;
+    const params = new URLSearchParams(query);
+    if (params.has("error")) throw new Error(`Google OAuth failed: ${params.get("error")}`);
+    code = params.get("code") ?? "";
+    returnedState = params.get("state");
+  }
+  if (!code) throw new Error("The callback URL does not contain an authorization code.");
+  if (returnedState && returnedState !== expectedState) {
+    throw new Error("OAuth state did not match. Restart Google sign-in for this account.");
+  }
+  return code;
+}
+
+function decodeOAuthEmail(idToken?: string): string | null {
+  if (!idToken) return null;
+  const parts = idToken.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      email?: unknown;
+    };
+    return typeof payload.email === "string" ? payload.email : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function startOAuthFlow({
+  companyId,
+  accountId,
+}: {
+  companyId: string;
+  accountId: string;
+}): Promise<{ authUrl: string }> {
+  assertSafeId(companyId, "companyId");
+  assertSafeId(accountId, "accountId");
+  cleanExpiredOAuthSessions();
+
+  const sessionKey = oauthSessionKey(companyId, accountId);
+  const sessionDetails = await withCompanyLock(companyId, async () => {
+    const state = await readState(companyId);
+    const account = state.accounts.find((entry) => entry.id === accountId);
+    if (!account) throw new Error(`Account ${accountId} not found`);
+    const homeDir = assertStoredHomeDir(companyId, account);
+    await assertNoSymlinksRecursively(homeDir);
+    const codeVerifier = crypto.randomBytes(32).toString("base64url");
+    const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+    const oauthState = crypto.randomBytes(24).toString("base64url");
+    const params = new URLSearchParams({
+      access_type: "offline",
+      client_id: OAUTH_CLIENT_ID,
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+      prompt: "consent",
+      redirect_uri: OAUTH_REDIRECT_URI,
+      response_type: "code",
+      scope: OAUTH_SCOPES,
+      state: oauthState,
+    });
+    pendingOAuthSessions.set(sessionKey, {
+      companyId,
+      accountId,
+      homeDir,
+      codeVerifier,
+      state: oauthState,
+      createdAt: Date.now(),
+    });
+    return { authUrl: `https://accounts.google.com/o/oauth2/auth?${params.toString()}` };
+  });
+  return sessionDetails;
+}
+
+export async function completeOAuthFlow({
+  companyId,
+  accountId,
+  callbackInput,
+}: {
+  companyId: string;
+  accountId: string;
+  callbackInput: string;
+}): Promise<PoolState> {
+  assertSafeId(companyId, "companyId");
+  assertSafeId(accountId, "accountId");
+  cleanExpiredOAuthSessions();
+  const sessionKey = oauthSessionKey(companyId, accountId);
+  const session = pendingOAuthSessions.get(sessionKey);
+  if (!session) throw new Error("OAuth session expired or not found. Restart Google sign-in.");
+  if (
+    session.companyId !== companyId ||
+    session.accountId !== accountId ||
+    session.homeDir !== accountHomeDirFor(companyId, accountId)
+  ) {
+    pendingOAuthSessions.delete(sessionKey);
+    throw new Error("OAuth session scope mismatch. Restart Google sign-in for this account.");
+  }
+  if (Date.now() - session.createdAt >= OAUTH_SESSION_TTL_MS) {
+    pendingOAuthSessions.delete(sessionKey);
+    throw new Error("OAuth session expired. Restart Google sign-in.");
+  }
+  const code = parseOAuthCallback(callbackInput, session.state);
+
+  await withCompanyLock(companyId, async () => {
+    if (pendingOAuthSessions.get(sessionKey) !== session) {
+      throw new Error("OAuth session was replaced. Restart Google sign-in for this account.");
+    }
+    const state = await readState(companyId);
+    const account = state.accounts.find((entry) => entry.id === accountId);
+    if (!account || assertStoredHomeDir(companyId, account) !== session.homeDir) {
+      throw new Error(`Account ${accountId} no longer matches this OAuth session`);
+    }
+    await assertNoSymlinksRecursively(session.homeDir);
+
+    const tokenBody = new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: OAUTH_CLIENT_ID,
+      redirect_uri: OAUTH_REDIRECT_URI,
+      code_verifier: session.codeVerifier,
+    });
+    if (OAUTH_CLIENT_SECRET) tokenBody.set("client_secret", OAUTH_CLIENT_SECRET);
+    const response = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: tokenBody,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`Google OAuth token exchange failed (${response.status}): ${errorText}`);
+    }
+
+    const tokenData = (await response.json()) as {
+      access_token?: unknown;
+      token_type?: unknown;
+      refresh_token?: unknown;
+      expires_in?: unknown;
+      id_token?: unknown;
+      error?: unknown;
+    };
+    if (typeof tokenData.access_token !== "string" || !tokenData.access_token) {
+      throw new Error("Google OAuth response did not contain an access token.");
+    }
+    if (
+      pendingOAuthSessions.get(sessionKey) !== session ||
+      Date.now() - session.createdAt >= OAUTH_SESSION_TTL_MS
+    ) {
+      pendingOAuthSessions.delete(sessionKey);
+      throw new Error("OAuth session expired. Restart Google sign-in.");
+    }
+    const expiresIn = typeof tokenData.expires_in === "number" ? tokenData.expires_in : 3599;
+    const email = decodeOAuthEmail(typeof tokenData.id_token === "string" ? tokenData.id_token : undefined);
+    const tokenPath = path.join(session.homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    const tokenDirectory = path.dirname(tokenPath);
+    await fs.mkdir(tokenDirectory, { recursive: true, mode: 0o700 });
+    await assertNoSymlinksRecursively(session.homeDir);
+    let existingRefreshToken = "";
+    try {
+      const existingTokenInfo = await fs.lstat(tokenPath);
+      if (!existingTokenInfo.isFile() || existingTokenInfo.isSymbolicLink() || existingTokenInfo.nlink !== 1) {
+        throw new Error("Refusing to overwrite an unsafe OAuth token path.");
+      }
+      const existingToken = JSON.parse(await fs.readFile(tokenPath, "utf8")) as {
+        token?: { refresh_token?: unknown };
+        id_token_email?: unknown;
+      };
+      if (
+        email &&
+        existingToken.id_token_email === email &&
+        typeof existingToken.token?.refresh_token === "string"
+      ) {
+        existingRefreshToken = existingToken.token.refresh_token;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const refreshToken =
+      typeof tokenData.refresh_token === "string" ? tokenData.refresh_token : existingRefreshToken;
+    if (!refreshToken) {
+      throw new Error("Google did not return an offline refresh token. Restart OAuth and grant offline access.");
+    }
+
+    const tokenPayload = {
+      token: {
+        access_token: tokenData.access_token,
+        token_type: typeof tokenData.token_type === "string" ? tokenData.token_type : "Bearer",
+        refresh_token: refreshToken,
+        expiry: new Date(Date.now() + expiresIn * 1000).toISOString(),
+        expires_in: expiresIn,
+      },
+      auth_method: "consumer",
+      id_token_email: email ?? "",
+    };
+    const temporaryTokenPath = `${tokenPath}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+    await fs.writeFile(temporaryTokenPath, `${JSON.stringify(tokenPayload, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    await fs.rename(temporaryTokenPath, tokenPath);
+
+    account.email = email ?? account.email ?? null;
+    if (!state.activeAccountId) state.activeAccountId = accountId;
+    account.status = accountId === state.activeAccountId ? "active" : "standby";
+    await writeStateAtomic(companyId, state);
+    pendingOAuthSessions.delete(sessionKey);
+  });
+
+  try {
+    return await refreshQuotas({ companyId, accountId });
+  } catch (error) {
+    const details = error instanceof Error ? error.message : String(error);
+    throw new Error(`OAuth credentials were saved, but the initial quota refresh failed: ${details}`);
+  }
 }
 
 export async function removeAccount({
@@ -584,6 +864,7 @@ export async function removeAccount({
 }): Promise<PoolState> {
   assertSafeId(accountId, "accountId");
   return withCompanyLock(companyId, async () => {
+    pendingOAuthSessions.delete(oauthSessionKey(companyId, accountId));
     const state = await readState(companyId);
     const target = state.accounts.find((account) => account.id === accountId);
     if (!target) throw new Error(`Account ${accountId} not found`);
@@ -626,6 +907,7 @@ export async function disconnectAccount({
 }): Promise<PoolState> {
   assertSafeId(accountId, "accountId");
   return withCompanyLock(companyId, async () => {
+    pendingOAuthSessions.delete(oauthSessionKey(companyId, accountId));
     const state = await readState(companyId);
     const account = state.accounts.find((entry) => entry.id === accountId);
     if (!account) throw new Error(`Account ${accountId} not found`);
@@ -796,6 +1078,19 @@ const plugin = definePlugin({
         label: typeof params.label === "string" ? params.label : undefined,
         priority: typeof params.priority === "number" ? params.priority : undefined,
         minQuotaPercent: typeof params.minQuotaPercent === "number" ? params.minQuotaPercent : DEFAULT_THRESHOLD,
+      }),
+    );
+    ctx.actions.register("startOAuthFlow", async (params, context) =>
+      startOAuthFlow({
+        companyId: requireActionCompanyId(params, context),
+        accountId: String(params.accountId ?? ""),
+      }),
+    );
+    ctx.actions.register("completeOAuthFlow", async (params, context) =>
+      completeOAuthFlow({
+        companyId: requireActionCompanyId(params, context),
+        accountId: String(params.accountId ?? ""),
+        callbackInput: String(params.callbackInput ?? ""),
       }),
     );
     ctx.actions.register("removeAccount", async (params, context) =>
