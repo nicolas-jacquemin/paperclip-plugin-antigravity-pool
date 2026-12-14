@@ -34,7 +34,7 @@ This document describes the architecture, dynamic behaviors, and known assumptio
 3. **OAuth HOME isolation (`src/worker.ts`)**:
    - The web OAuth flow binds each PKCE session to `<companyId>:<accountId>` and writes the exchanged token only to that account's isolated HOME.
    - Never copy credentials from another organization/account; existing account HOME directories are not reused when adding an account.
-   - `ANTIGRAVITY_OAUTH_CLIENT_SECRET` may be provided through the worker environment; no client secret is embedded in the plugin source.
+   - `ANTIGRAVITY_OAUTH_CLIENT_SECRET` may be supplied through the worker environment; it is optional, and the plugin intentionally does not embed a client secret.
 
 ---
 

@@ -33,6 +33,18 @@ function formatResetAt(resetAt: string | null): string {
   });
 }
 
+function getOAuthErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    const details = error as Record<string, unknown>;
+    for (const key of ["message", "error_description", "error"]) {
+      if (typeof details[key] === "string") return details[key];
+    }
+  }
+  return "OAuth action failed without a diagnostic message; check the worker logs.";
+}
+
 function StyledSlider({
   value,
   min = 0,
@@ -652,8 +664,7 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
       toast?.({ title: `${oauthModal.label} connected`, tone: "success" });
       setOauthModal(null);
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Google OAuth verification failed";
+      const message = getOAuthErrorMessage(error);
       if (message.startsWith("OAuth credentials were saved")) {
         setOauthModal(null);
         refresh();
