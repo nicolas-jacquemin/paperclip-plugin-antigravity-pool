@@ -362,7 +362,14 @@ async function refreshSingleAccount(companyId, account, activeAccountId) {
             if (quotas.length === 0)
                 throw new Error(`agy usage returned no quota groups for account ${account.id}`);
             account.quotas = quotas;
-            account.status = account.id === activeAccountId ? "active" : "standby";
+            if (account.status === "auth_required") {
+                account.status = account.id === activeAccountId ? "active" : "standby";
+            }
+            if (account.status === "cooldown" &&
+                (!account.cooldownUntil || Date.parse(account.cooldownUntil) <= Date.now())) {
+                account.status = account.id === activeAccountId ? "active" : "standby";
+                account.cooldownUntil = null;
+            }
             account.status = evaluateAccountEligibility(account, account.id === activeAccountId);
         }
         account.lastQuotaCheck = new Date().toISOString();
@@ -446,9 +453,26 @@ export async function setActiveAccount({ companyId, accountId, }) {
         }
         state.activeAccountId = accountId;
         target.status = "standby";
+        target.cooldownUntil = null;
         for (const account of state.accounts) {
             account.status = evaluateAccountEligibility(account, account.id === accountId);
         }
+        await writeStateAtomic(companyId, state);
+        return state;
+    });
+}
+export async function clearAccountCooldown({ companyId, accountId, }) {
+    assertSafeId(accountId, "accountId");
+    return withCompanyLock(companyId, async () => {
+        const state = await readState(companyId);
+        const target = state.accounts.find((account) => account.id === accountId);
+        if (!target)
+            throw new Error(`Account ${accountId} not found`);
+        target.cooldownUntil = null;
+        if (target.status === "cooldown") {
+            target.status = target.id === state.activeAccountId ? "active" : "standby";
+        }
+        target.status = evaluateAccountEligibility(target, target.id === state.activeAccountId);
         await writeStateAtomic(companyId, state);
         return state;
     });
@@ -887,6 +911,10 @@ const plugin = definePlugin({
             });
         });
         ctx.actions.register("setActiveAccount", async (params, context) => setActiveAccount({
+            companyId: requireActionCompanyId(params, context),
+            accountId: String(params.accountId ?? ""),
+        }));
+        ctx.actions.register("clearAccountCooldown", async (params, context) => clearAccountCooldown({
             companyId: requireActionCompanyId(params, context),
             accountId: String(params.accountId ?? ""),
         }));

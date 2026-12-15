@@ -56,6 +56,10 @@ export declare function setActiveAccount({ companyId, accountId, }: {
     companyId: string;
     accountId: string;
 }): Promise<PoolState>;
+export declare function clearAccountCooldown({ companyId, accountId, }: {
+    companyId: string;
+    accountId: string;
+}): Promise<PoolState>;
 export declare function setPaused({ companyId, paused, }: {
     companyId: string;
     paused: boolean;
