@@ -262,6 +262,7 @@ function CompanyQuotasPage({ companyId }) {
     const completeOAuthAction = usePluginAction("completeOAuthFlow");
     const removeAccountAction = usePluginAction("removeAccount");
     const disconnectAccountAction = usePluginAction("disconnectAccount");
+    const clearCooldownAction = usePluginAction("clearAccountCooldown");
     const [state, setState] = useState(null);
     const [draftThresholds, setDraftThresholds] = useState({});
     const [savingId, setSavingId] = useState(null);
@@ -351,6 +352,21 @@ function CompanyQuotasPage({ companyId }) {
         }
         catch (error) {
             toast?.({ title: error instanceof Error ? error.message : "Account activation failed", tone: "error" });
+        }
+    };
+    const handleClearCooldown = async (accountId) => {
+        if (!state)
+            return;
+        try {
+            const updated = (await clearCooldownAction({ companyId, accountId }));
+            if (updated?.accounts)
+                setState(updated);
+            else
+                refresh();
+            toast?.({ title: `Cooldown cleared for ${accountId}`, tone: "success" });
+        }
+        catch (error) {
+            toast?.({ title: getErrorMessage(error, "Failed to clear cooldown"), tone: "error" });
         }
     };
     const commitThreshold = async (account, value) => {
@@ -593,7 +609,7 @@ function CompanyQuotasPage({ companyId }) {
                                     paddingBottom: 12,
                                     marginBottom: 14,
                                     borderBottom: "1px solid var(--border, #e4e4e7)",
-                                }, children: [_jsxs("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }, children: [_jsx("span", { style: { fontWeight: 600, fontSize: 15 }, children: acc.label }), acc.email && (_jsx("span", { style: { fontSize: 12, color: "var(--muted-foreground, #71717a)" }, children: acc.email })), _jsxs("span", { style: { fontSize: 12, color: "var(--muted-foreground, #71717a)" }, children: ["(", acc.id, " \u00B7 #", acc.priority, ")"] }), _jsx(StatusBadge, { status: badge.status, label: badge.label })] }), _jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }, children: [acc.id !== state.activeAccountId && acc.status !== "auth_required" && (_jsx("button", { type: "button", onClick: () => handleActivate(acc.id), style: btnStyle, children: "Activate this account" })), acc.status === "auth_required" && (_jsx("button", { type: "button", onClick: () => void handleStartOAuth(acc.id, acc.label), style: btnPrimaryStyle, children: "Reconnecter OAuth" })), acc.status !== "auth_required" && (_jsx("button", { type: "button", onClick: () => void handleDisconnect(acc), style: btnStyle, children: "Disconnect" })), confirmDeleteId === acc.id ? (_jsxs(_Fragment, { children: [_jsx("button", { type: "button", onClick: () => void handleRemove(acc), style: { ...btnStyle, borderColor: "#ef4444", color: "#ef4444" }, children: "Confirm" }), _jsx("button", { type: "button", onClick: () => setConfirmDeleteId(null), style: btnStyle, children: "Cancel" })] })) : (_jsx("button", { type: "button", onClick: () => setConfirmDeleteId(acc.id), style: { ...btnStyle, color: "#ef4444" }, children: "Delete" }))] })] }), _jsxs("div", { style: {
+                                }, children: [_jsxs("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }, children: [_jsx("span", { style: { fontWeight: 600, fontSize: 15 }, children: acc.label }), acc.email && (_jsx("span", { style: { fontSize: 12, color: "var(--muted-foreground, #71717a)" }, children: acc.email })), _jsxs("span", { style: { fontSize: 12, color: "var(--muted-foreground, #71717a)" }, children: ["(", acc.id, " \u00B7 #", acc.priority, ")"] }), _jsx(StatusBadge, { status: badge.status, label: badge.label }), acc.status === "cooldown" && acc.cooldownUntil && (_jsxs("span", { style: { fontSize: 12, color: "var(--muted-foreground, #71717a)" }, children: ["until ", formatResetAt(acc.cooldownUntil)] }))] }), _jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }, children: [acc.status === "cooldown" && (_jsx("button", { type: "button", onClick: () => void handleClearCooldown(acc.id), style: btnPrimaryStyle, children: "Clear Cooldown" })), acc.id !== state.activeAccountId && acc.status !== "auth_required" && (_jsx("button", { type: "button", onClick: () => handleActivate(acc.id), style: btnStyle, children: "Activate this account" })), acc.status === "auth_required" && (_jsx("button", { type: "button", onClick: () => void handleStartOAuth(acc.id, acc.label), style: btnPrimaryStyle, children: "Reconnecter OAuth" })), acc.status !== "auth_required" && (_jsx("button", { type: "button", onClick: () => void handleDisconnect(acc), style: btnStyle, children: "Disconnect" })), confirmDeleteId === acc.id ? (_jsxs(_Fragment, { children: [_jsx("button", { type: "button", onClick: () => void handleRemove(acc), style: { ...btnStyle, borderColor: "#ef4444", color: "#ef4444" }, children: "Confirm" }), _jsx("button", { type: "button", onClick: () => setConfirmDeleteId(null), style: btnStyle, children: "Cancel" })] })) : (_jsx("button", { type: "button", onClick: () => setConfirmDeleteId(acc.id), style: { ...btnStyle, color: "#ef4444" }, children: "Delete" }))] })] }), _jsxs("div", { style: {
                                     display: "flex",
                                     alignItems: "center",
                                     gap: 12,

@@ -471,6 +471,7 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
   const completeOAuthAction = usePluginAction("completeOAuthFlow");
   const removeAccountAction = usePluginAction("removeAccount");
   const disconnectAccountAction = usePluginAction("disconnectAccount");
+  const clearCooldownAction = usePluginAction("clearAccountCooldown");
 
   const [state, setState] = useState<PoolState | null>(null);
   const [draftThresholds, setDraftThresholds] = useState<Record<string, number>>({});
@@ -562,6 +563,18 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
       toast?.({ title: `Active account: ${accountId}`, tone: "success" });
     } catch (error) {
       toast?.({ title: error instanceof Error ? error.message : "Account activation failed", tone: "error" });
+    }
+  };
+
+  const handleClearCooldown = async (accountId: string) => {
+    if (!state) return;
+    try {
+      const updated = (await clearCooldownAction({ companyId, accountId })) as PoolState | undefined;
+      if (updated?.accounts) setState(updated);
+      else refresh();
+      toast?.({ title: `Cooldown cleared for ${accountId}`, tone: "success" });
+    } catch (error) {
+      toast?.({ title: getErrorMessage(error, "Failed to clear cooldown"), tone: "error" });
     }
   };
 
@@ -1022,8 +1035,22 @@ function CompanyQuotasPage({ companyId }: { companyId: string }) {
                       ({acc.id} &middot; #{acc.priority})
                     </span>
                     <StatusBadge status={badge.status} label={badge.label} />
+                    {acc.status === "cooldown" && acc.cooldownUntil && (
+                      <span style={{ fontSize: 12, color: "var(--muted-foreground, #71717a)" }}>
+                        until {formatResetAt(acc.cooldownUntil)}
+                      </span>
+                    )}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    {acc.status === "cooldown" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleClearCooldown(acc.id)}
+                        style={btnPrimaryStyle}
+                      >
+                        Clear Cooldown
+                      </button>
+                    )}
                     {acc.id !== state.activeAccountId && acc.status !== "auth_required" && (
                       <button
                         type="button"
