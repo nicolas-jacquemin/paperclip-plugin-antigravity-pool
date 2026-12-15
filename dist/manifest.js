@@ -59,13 +59,6 @@ export const manifest = {
                     availabilityPath: "/agents/:entityId/antigravity-availability",
                 },
             },
-            {
-                type: "taskDetailView",
-                id: "antigravity-task-quotas",
-                displayName: "Antigravity Quotas",
-                exportName: "AntigravityRunPanel",
-                entityTypes: ["issue"],
-            },
         ],
     },
 };
