@@ -62,13 +62,6 @@ export const manifest: PaperclipPluginManifestV1 = {
           availabilityPath: "/agents/:entityId/antigravity-availability",
         },
       },
-      {
-        type: "taskDetailView",
-        id: "antigravity-task-quotas",
-        displayName: "Antigravity Quotas",
-        exportName: "AntigravityRunPanel",
-        entityTypes: ["issue"],
-      },
     ],
   },
 };
